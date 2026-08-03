@@ -66,6 +66,13 @@ function getAIInterviewReportScore(candidate: Candidate): number | null {
         return score !== null ? score : -1;
     }
 
+// ── AI Resume Score sorting — reuses the existing candidate.aiScore field
+// already rendered in the "AI Resume Score" cell. No new fetch, no recompute.
+function getAIResumeScoreValue(candidate: Candidate): number | null {
+    const raw = candidate.aiScore;
+    return typeof raw === 'number' ? raw : null;
+}
+
 const FINAL_STATUSES = ['In Progress', 'Completed', 'Rejected'];
 const INITIAL_FILTERS = { name: '', role: '', status: '', experience: '' };
 
@@ -78,8 +85,11 @@ export default function CandidateListPage() {
     const [dateSort, setDateSort]     = useState<'asc' | 'desc'>('desc');
     // ── AI Interview Report sorting — tracks which column currently
     // drives the sort. Defaults to the existing date-sort behavior.
-    const [sortBy, setSortBy]                   = useState<'date' | 'aiInterviewScore'>('date');
+    const [sortBy, setSortBy]                   = useState<'date' | 'aiInterviewScore' | 'aiResumeScore'>('date');
     const [aiInterviewSortDir, setAiInterviewSortDir] = useState<'asc' | 'desc'>('desc');
+    // ── AI Resume Score sorting — three-state toggle (default → asc → desc → default),
+    // kept separate from AI Interview Report so the two columns don't fight over sortBy.
+    const [aiResumeSortDir, setAiResumeSortDir] = useState<'asc' | 'desc' | null>(null);
 
     const handleFilterChange = (filterName: string, value: string) => {
         setFilters(prev => ({ ...prev, [filterName]: value }));
@@ -98,6 +108,15 @@ export default function CandidateListPage() {
             return nameMatch && roleMatch && statusMatch && expMatch;
         });
         return filtered.sort((a, b) => {
+            if (sortBy === 'aiResumeScore' && aiResumeSortDir) {
+                const scoreA = getAIResumeScoreValue(a);
+                const scoreB = getAIResumeScoreValue(b);
+                // N/A / missing scores always sink to the bottom, in both directions.
+                if (scoreA === null && scoreB === null) return 0;
+                if (scoreA === null) return 1;
+                if (scoreB === null) return -1;
+                return aiResumeSortDir === 'asc' ? scoreA - scoreB : scoreB - scoreA;
+            }
             if (sortBy === 'aiInterviewScore') {
                                 const scoreA = getAIInterviewReportSortValue(a);
                                const scoreB = getAIInterviewReportSortValue(b);
@@ -107,7 +126,7 @@ export default function CandidateListPage() {
             const dateB = b.createdDate ? b.createdDate.toMillis() : 0;
             return dateSort === 'asc' ? dateA - dateB : dateB - dateA;
         });
-    }, [candidates, filters, dateSort, sortBy, aiInterviewSortDir]);
+    }, [candidates, filters, dateSort, sortBy, aiInterviewSortDir, aiResumeSortDir]);
 
     const start               = page * rowsPerPage;
     const end                 = start + rowsPerPage;
@@ -134,6 +153,18 @@ export default function CandidateListPage() {
                     setAiInterviewSortDir('desc');
                 }
             };
+    // Default → Ascending → Descending → Default
+    const toggleAiResumeSort = () => {
+        if (sortBy !== 'aiResumeScore') {
+            setSortBy('aiResumeScore');
+            setAiResumeSortDir('asc');
+        } else if (aiResumeSortDir === 'asc') {
+            setAiResumeSortDir('desc');
+        } else {
+            setSortBy('date');
+            setAiResumeSortDir(null);
+        }
+    };
     useEffect(() => {
         const fetchNames = async () => {
             const map: Record<string, string> = {};
@@ -252,7 +283,19 @@ export default function CandidateListPage() {
                                         {dateSort === 'asc' ? '↑' : '↓'}
                                     </div>
                                 </TableHead>
-                                <TableHead className="w-[120px]">AI Resume Score</TableHead>
+                                {/* ▼▼▼ AI Resume Score — now sortable (default → asc → desc → default) ▼▼▼ */}
+                                <TableHead
+                                    className="w-[120px] cursor-pointer"
+                                    onClick={toggleAiResumeSort}
+                                >
+                                    <div className="flex items-center gap-1">
+                                        AI Resume Score
+                                        {sortBy === 'aiResumeScore'
+                                            ? (aiResumeSortDir === 'asc' ? '↑' : '↓')
+                                            : '↕'}
+                                    </div>
+                                </TableHead>
+                                {/* ▲▲▲ END AI Resume Score sort ▲▲▲ */}
                                 <TableHead
                                    className="w-[130px] cursor-pointer"
                                    onClick={toggleAiInterviewSort}
