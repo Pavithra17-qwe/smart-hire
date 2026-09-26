@@ -214,6 +214,13 @@ async function getFreshCandidate(candidateId: string): Promise<Record<string, an
   return null;
 }
 
+// Interview-link eligibility: only a numeric score >= 80 may generate/send a link.
+const INTERVIEW_LINK_MIN_SCORE = 80;
+function isEligibleForInterviewLink(candidate: Candidate): boolean {
+  const raw = (candidate as any).matchScore ?? (candidate as any).aiScore;
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= INTERVIEW_LINK_MIN_SCORE;
+}
+
 async function sendEmail(params: {
   toEmail: string;
   candidateName: string;
@@ -1172,6 +1179,7 @@ const AIScoreReport: React.FC<{
         body: JSON.stringify({
           token,
           candidateId: candidate.id,
+          isRescore:   true,
           questions:   [],
           jobRole:     (candidate as any).candidateDesignation || '',
           videoUrls:   [],
@@ -1179,6 +1187,7 @@ const AIScoreReport: React.FC<{
         }),
       });
       const data = await res.json();
+      if (!res.ok) { alert(data.error || 'Re-scoring failed.'); return; } 
       console.log('[ReScore] Result:', data);
       alert(`Re-scoring complete! Score: ${data.score}. The page will update automatically.`);
     } catch (err) {
@@ -1423,40 +1432,43 @@ const AIScoreReport: React.FC<{
   </div>
 )}
     {/* Watch Recording */}
-   {((candidate as any).l1AIVideoUrl || (candidate as any).l1VideoUrl || ((candidate as any).l1VideoUrls && (candidate as any).l1VideoUrls[0])) && (
-      <div>
-        <button
-          onClick={() => {
-            const url = (candidate as any).l1AIVideoUrl;
-            setVideoOpen(prev => !prev);
-          }}
-          style={{
-            display: 'inline-flex', alignItems: 'center', gap: '7px',
-            fontSize: '13px', fontWeight: 600, padding: '8px 16px',
-            background: '#F5F3FF', border: '1px solid #DDD6FE',
-            borderRadius: '8px', color: '#6D28D9', cursor: 'pointer',
-          }}
-        >
-          ▶ Watch Recording
-          <span style={{ fontSize: '11px', color: '#9CA3AF', fontWeight: 400 }}>5 questions · ~12 min</span>
-        </button>
+    {(() => {
+  const recordingUrl =
+    (candidate as any).l1AIVideoUrl ||
+    (candidate as any).l1VideoUrl ||
+    ((candidate as any).l1VideoUrls && (candidate as any).l1VideoUrls[0]) ||
+    '';
+  return recordingUrl && (
+    <div>
+      <button
+        onClick={() => setVideoOpen(prev => !prev)}
+        style={{
+          display: 'inline-flex', alignItems: 'center', gap: '7px',
+          fontSize: '13px', fontWeight: 600, padding: '8px 16px',
+          background: '#F5F3FF', border: '1px solid #DDD6FE',
+          borderRadius: '8px', color: '#6D28D9', cursor: 'pointer',
+        }}
+      >
+        ▶ Watch Recording
+        <span style={{ fontSize: '11px', color: '#9CA3AF', fontWeight: 400 }}>5 questions · ~12 min</span>
+      </button>
 
-        {videoOpen && (
-          <div style={{
-            marginTop: '10px', borderRadius: '10px', overflow: 'hidden',
-            border: '1px solid #E5E7EB', background: '#000',
-            aspectRatio: '16/9', width: '100%',
-          }}>
-            <video
-              src={(candidate as any).l1AIVideoUrl}
-              controls
-              style={{ width: '100%', height: '100%', display: 'block' }}
-            />
-          </div>
-        )}
-      </div>
-    )}
-
+      {videoOpen && (
+        <div style={{
+          marginTop: '10px', borderRadius: '10px', overflow: 'hidden',
+          border: '1px solid #E5E7EB', background: '#000',
+          aspectRatio: '16/9', width: '100%',
+        }}>
+          <video
+            src={recordingUrl}
+            controls
+            style={{ width: '100%', height: '100%', display: 'block' }}
+          />
+        </div>
+      )}
+    </div>
+  );
+})()}
   
 
       {/* ── HR Decision panel (scores available) ── */}
@@ -2570,7 +2582,7 @@ export default function CandidatePage({ params }: { params: Promise<{ candidateI
   // ─── CENTRAL ACTION HANDLER ───────────────────────────────────────────────
   const handleAction = async (stage: string, action: string, payload: any) => {
     if (!candidate || !user) return;
-
+    
     const actorEmail = user.email || user.providerData?.[0]?.email || '';
     const loggedInUserName = await getUserInfo(user.uid);
     const actorName = loggedInUserName.name || user.displayName || actorEmail || 'Unknown';
@@ -2643,7 +2655,9 @@ export default function CandidatePage({ params }: { params: Promise<{ candidateI
           updateData = {
             resumeReviewStatus: 'Accepted',
             resumeFeedback: payload.feedback || (candidate as any).resumePanelFeedback || '',
-            l1Status: 'Scheduled', l1InterviewType: 'ai',
+            // l1Status: 'Scheduled', l1InterviewType: 'ai',
+             l1Status: 'Scheduled',
+             l1InterviewType: (candidate as any).interviewMode ?? 'ai',
             l1ScheduledDate: new Date().toISOString().split('T')[0],
             l1AIInterviewToken: token, l1AIInterviewUrl: interviewUrl,
             l1AIInterviewSentAt: sentAt, // ← same timestamp object

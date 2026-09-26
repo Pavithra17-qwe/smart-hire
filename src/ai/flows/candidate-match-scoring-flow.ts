@@ -225,19 +225,23 @@ Applied Designation:  ${profile.designation         || 'Not specified'}
 
     // ── Call Gemini ───────────────────────────────────────────────────────────
     try {
-      console.log('[Scoring] Calling Gemini...');
+      console.log('[Scoring] Calling Groq GPT-OSS 120B...');
+
 
       const response = await withRetry(() =>
         ai.generate({
+          model: 'groq/openai/gpt-oss-120b',
           output: { schema: CandidateMatchScoringOutputSchema },
           prompt: promptParts,
         })
       );
+      
 
       const output = response.output;
 
       if (!output) {
-        console.error('[Scoring] Gemini returned no output');
+        console.error('[Scoring] Groq returned no output');
+
         return {
           matchScore: 0,
           summary: 'The AI returned an empty response. Please try submitting again.',
@@ -248,7 +252,9 @@ Applied Designation:  ${profile.designation         || 'Not specified'}
       return output;
 
     } catch (err: any) {
-      console.error('[Scoring] Gemini call failed:', err?.message ?? err);
+      console.error('[Scoring] Groq call failed:', err?.message ?? err);
+
+
       return {
         matchScore: 0,
         summary: `AI scoring failed: ${err?.message ?? 'Unknown error'}. Please try again.`,

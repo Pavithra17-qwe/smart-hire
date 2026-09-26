@@ -786,8 +786,8 @@ export default function CandidateEvaluation() {
 
 
       // ✅ NEW — generate a token/url for manual mode too
-      const isManualWithProject = interviewMode === "manual" && !!selectedProject;
-
+      // const isManualWithProject = interviewMode === "manual" && !!selectedProject;
+      const isManualWithProject = interviewMode === "manual" && !!selectedProject && matchScore >= 80;
 
       let l1Token = '';
       let l1Url   = '';

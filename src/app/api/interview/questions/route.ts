@@ -62,7 +62,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { callGroqWithRetry, GroqRateLimitError, userFriendlyRateLimitMessage } from '@/lib/groq';
 
-const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_MODEL = 'openai/gpt-oss-120b';
 const MAX_GENERATION_ATTEMPTS = 3;
 
 // ── Question-set shape: 5 total questions ────────────────────────────────

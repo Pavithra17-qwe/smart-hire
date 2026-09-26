@@ -116,7 +116,9 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
   const [finalScore,        setFinalScore]        = useState<number | null>(null);
   const [uploadedVideoUrls, setUploadedVideoUrls] = useState<string[]>([]);
   const [submittedAt,       setSubmittedAt]       = useState<string>('');
-  const [codeAnswer,        setCodeAnswer]        = useState('');
+  const [codeAnswers, setCodeAnswers] = useState<Record<number, string>>({});
+  const codeAnswer = codeAnswers[currentQIdx] ?? '';
+  const setCodeAnswer = (v: string) => setCodeAnswers(prev => ({ ...prev, [currentQIdx]: v }));
   const [timings,           setTimings]           = useState<number[]>([]);
   const [questionRevealed,  setQuestionRevealed]  = useState(false);
   const [resendLoading,     setResendLoading]     = useState(false);
@@ -371,8 +373,11 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
     if (/sql|database|postgres|mysql/i.test(role)) return 'sql';
     return 'javascript';
   };
-  const [codeLanguage, setCodeLanguage] = useState(() => detectLanguage(candidate.jobRole));
-
+  const [codeLanguage, setCodeLanguage] = useState(() =>
+    detectLanguage(candidate.jobRole)
+  );
+  
+  const codeLanguagesRef = useRef<Record<number, string>>({});
   const { startCapture, stopCapture } = useMediaPipeAnalysis();
   const mediaPipeResultRef  = useRef<any>(null);
   const mediaPipeStartedRef = useRef(false);
@@ -836,14 +841,13 @@ const onUnload = (e: BeforeUnloadEvent) => {
   
     // ── Pre-select language for coding questions ──────────────────────────────
     if (currentQ?.type === 'coding' && currentQ?.languages?.length) {
-      const langMap: Record<string, string> = {
-        'JavaScript': 'javascript', 'TypeScript': 'typescript',
-        'Java': 'java', 'Python': 'python', 'C#': 'csharp',
-      };
+      const langMap: Record<string, string> = { /* unchanged */ };
       const mapped = langMap[currentQ.languages[0]] || currentQ.languages[0].toLowerCase();
       setCodeLanguage(mapped);
+      codeLanguagesRef.current[currentQIdxRef.current] = mapped;   // NEW
+    } else {
+      codeLanguagesRef.current[currentQIdxRef.current] = codeLanguage; // NEW
     }
-  
     if (!streamRef.current) return;
     if (videoRef.current && !videoRef.current.srcObject) {
       videoRef.current.srcObject = streamRef.current;
@@ -1040,9 +1044,27 @@ const handleSubmit = async (currentQuestions: Question[]) => {
     console.log('[Submit] Final transcripts:',
       finalTranscripts.map((t, i) => `Q${i + 1}: "${t.substring(0, 80)}"`)
     );
+    const codeAnswerForScoring = allQs
+  .map((q, i) =>
+    codeAnswers[i]?.trim()
+      ? `Q${i + 1} (${q.text})\n${codeAnswers[i].trim()}`
+      : ''
+  )
+  .filter(Boolean)
+  .join('\n\n');
 
     setSubmitStep('AI is evaluating your interview...');
     try {
+      const codingSubmissions = allQs
+  .map((q, i) => ({
+    index: i,
+    question: q.text,
+    code: (codeAnswers[i] || '').trim(),
+    language: codeLanguagesRef.current[i] || codeLanguage,
+    isCoding: isCodingQuestion(q.text, q.type),
+  }))
+  .filter(s => s.isCoding || s.code.length > 0)
+  .map(({ isCoding, ...rest }) => rest);
       const scoreRes = await fetch('/api/interview/score', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1050,11 +1072,17 @@ const handleSubmit = async (currentQuestions: Question[]) => {
           token:             candidate.token,
           candidateId:       candidate.candidateId,
           questions:         allQs.map(q => q.text),
+  questionTypes:     allQs.map(q =>
+    q.type === 'coding' || q.type === 'theory' ? q.type
+    : (isCodingQuestion(q.text, q.type) ? 'coding' : 'theory')
+  ),
           jobRole:           candidate.jobRole,
           videoUrls:         uploadedUrls,
           transcripts:       finalTranscripts,
-          codeAnswer,
+          codeAnswer: codeAnswerForScoring,
+          codeAnswers: allQs.map((_, i) => codeAnswers[i] || ''),
           codeLanguage,
+          codingSubmissions,
           timings,
           videoFrames,
           eyeContactScore:   mediaPipeResultRef.current.eyeContactScore,
@@ -1504,7 +1532,24 @@ if (sessionExpired) {
                         <span style={{ fontSize: '12px', fontWeight: 700, color: '#94A3B8', letterSpacing: '0.06em' }}>CODE EDITOR</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <select value={codeLanguage} onChange={e => setCodeLanguage(e.target.value)} style={{ background: '#334155', color: '#E2E8F0', border: '1px solid #475569', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', fontWeight: 600, cursor: 'pointer', outline: 'none' }}>
+                      <select
+  value={codeLanguage}
+  onChange={e => {
+    setCodeLanguage(e.target.value);
+    codeLanguagesRef.current[currentQIdx] = e.target.value;
+  }}
+  style={{
+    background: '#334155',
+    color: '#E2E8F0',
+    border: '1px solid #475569',
+    borderRadius: '6px',
+    padding: '4px 10px',
+    fontSize: '11px',
+    fontWeight: 600,
+    cursor: 'pointer',
+    outline: 'none',
+  }}
+>
                           {['javascript','typescript','python','java','csharp','cpp','php','ruby','go','rust','sql'].map(lang => (
                             <option key={lang} value={lang}>{lang}</option>
                           ))}
@@ -1517,7 +1562,7 @@ if (sessionExpired) {
                       </div>
                     </div>
                     <div style={{ height: '280px' }}>
-                      <Editor height="100%" language={codeLanguage} theme="vs-dark" value={codeAnswer} onChange={(value) => setCodeAnswer(value || '')}
+                      <Editor key={currentQIdx} height="100%" language={codeLanguage} theme="vs-dark" value={codeAnswer} onChange={(value) => setCodeAnswer(value || '')}
                         options={{ minimap: { enabled: false }, fontSize: 13, automaticLayout: true, quickSuggestions: false, suggestOnTriggerCharacters: false, acceptSuggestionOnEnter: 'off', tabCompletion: 'off', wordBasedSuggestions: 'off', parameterHints: { enabled: false }, autoClosingBrackets: 'never', autoClosingQuotes: 'never' }}
                       />
                     </div>

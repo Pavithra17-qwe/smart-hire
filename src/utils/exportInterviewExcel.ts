@@ -5,10 +5,13 @@ import * as XLSX from 'xlsx';
 
 export interface InterviewQuestionAnswer {
   questionNumber: number;
+  questionType?: 'coding' | 'theory';
   questionText: string;
   answerTranscript: string;
   codeAnswer?: string;
   timeTakenSeconds?: number;
+  score?: number;
+  feedback?: string;
 }
 
 export interface InterviewExportRow {
@@ -190,9 +193,10 @@ function buildQASheet(data: InterviewExportRow[]): XLSX.WorkSheet {
   const ws: XLSX.WorkSheet = {};
   const merges: XLSX.Range[] = [];
 
-  // 5 columns: Q# | Question | Answer | Code | Time
-  const COLS  = { q: 1, question: 2, answer: 3, code: 4, time: 5 };
-  const colWidths = [6, 48, 58, 46, 13];
+  // 8 columns: Q# | Type | Question | Answer | Code | Time | Score | Feedback
+  const COLS  = { q: 1, type: 2, question: 3, answer: 4, code: 5, time: 6, score: 7, feedback: 8 };
+  const LAST_COL = 8;
+  const colWidths = [6, 10, 42, 50, 40, 12, 9, 40];
 
   let row = 1;
 
@@ -202,14 +206,14 @@ function buildQASheet(data: InterviewExportRow[]): XLSX.WorkSheet {
     fill:      { fgColor: { rgb: C.headerBg }, patternType: 'solid' },
     alignment: { horizontal: 'center', vertical: 'middle' },
   });
-  merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: 4 } });
+  merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: LAST_COL - 1 } });
   row++;
 
   ws[cellRef(1, row)] = makeCell(
     `Generated: ${new Date().toLocaleString('en-IN', { dateStyle: 'long', timeStyle: 'short' })}`,
     { font: { italic: true, color: { rgb: C.gray600 }, sz: 9, name: 'Calibri' }, fill: { fgColor: { rgb: C.slateLight }, patternType: 'solid' }, alignment: { horizontal: 'right', vertical: 'middle' } }
   );
-  merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: 4 } });
+  merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: LAST_COL - 1 } });
   row++;
 
   // ── One block per candidate ─────────────────────────────────────────────────
@@ -225,15 +229,18 @@ function buildQASheet(data: InterviewExportRow[]): XLSX.WorkSheet {
         border:    medBorder,
       }
     );
-    merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: 4 } });
+    merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: LAST_COL - 1 } });
     row++;
 
     // ── Column headers for this candidate's Q&A block ────────────────────────
     ws[cellRef(COLS.q,        row)] = subHeaderCell('Q #',                        'FF374151');
+    ws[cellRef(COLS.type,     row)] = subHeaderCell('Type',                       'FF374151');
     ws[cellRef(COLS.question, row)] = subHeaderCell('AI Question Asked',          'FF374151');
     ws[cellRef(COLS.answer,   row)] = subHeaderCell('Candidate Answer',           'FF374151');
     ws[cellRef(COLS.code,     row)] = subHeaderCell('Code Answer (if any)',       'FF374151');
     ws[cellRef(COLS.time,     row)] = subHeaderCell('Time Taken',                 'FF374151');
+    ws[cellRef(COLS.score,    row)] = subHeaderCell('Score',                      'FF374151');
+    ws[cellRef(COLS.feedback, row)] = subHeaderCell('Feedback',                   'FF374151');
     row++;
 
     // ── Q&A rows ─────────────────────────────────────────────────────────────
@@ -243,7 +250,7 @@ function buildQASheet(data: InterviewExportRow[]): XLSX.WorkSheet {
         fill:      { fgColor: { rgb: C.gray100 }, patternType: 'solid' },
         alignment: { horizontal: 'center', vertical: 'middle' },
       });
-      merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: 4 } });
+      merges.push({ s: { r: row - 1, c: 0 }, e: { r: row - 1, c: LAST_COL - 1 } });
       row++;
     } else {
       candidate.questionsAndAnswers.forEach((qa) => {
@@ -257,6 +264,11 @@ function buildQASheet(data: InterviewExportRow[]): XLSX.WorkSheet {
             alignment: { horizontal: 'center', vertical: 'middle' },
           },
         };
+        ws[cellRef(COLS.type, row)] = makeCell(qa.questionType === 'coding' ? 'Coding' : 'Theory', {
+          font:      { bold: true, color: { rgb: qa.questionType === 'coding' ? 'FF7C3AED' : 'FF0EA5E9' }, sz: 9, name: 'Calibri' },
+          fill:      { fgColor: { rgb: C.qBg }, patternType: 'solid' },
+          alignment: { horizontal: 'center', vertical: 'middle' },
+        });
         ws[cellRef(COLS.question, row)] = makeCell(qa.questionText, {
           font:      { bold: true, color: { rgb: 'FF1E3A5F' }, sz: 10, name: 'Calibri' },
           fill:      { fgColor: { rgb: C.qBg }, patternType: 'solid' },
@@ -289,18 +301,24 @@ function buildQASheet(data: InterviewExportRow[]): XLSX.WorkSheet {
             alignment: { horizontal: 'center', vertical: 'top' },
           }
         );
+        ws[cellRef(COLS.score, row)] = scoreCell(qa.score);
+        ws[cellRef(COLS.feedback, row)] = makeCell(qa.feedback?.trim() || '—', {
+          font:      { color: { rgb: C.gray600 }, sz: 9, name: 'Calibri', italic: !qa.feedback?.trim() },
+          fill:      { fgColor: { rgb: C.white }, patternType: 'solid' },
+          alignment: { vertical: 'top', wrapText: true },
+        });
         row++;
       });
     }
 
     // ── Thin separator between candidates ────────────────────────────────────
-    for (let c = 1; c <= 5; c++) {
+    for (let c = 1; c <= LAST_COL; c++) {
       ws[cellRef(c, row)] = makeCell('', { fill: { fgColor: { rgb: C.gray200 }, patternType: 'solid' }, border: {} });
     }
     row++;
   });
 
-  ws['!ref']    = `A1:${cellRef(5, row)}`;
+  ws['!ref']    = `A1:${cellRef(LAST_COL, row)}`;
   ws['!cols']   = colWidths.map(w => ({ wch: w }));
   ws['!merges'] = merges;
   ws['!rows'] = Array.from({ length: row }, (_, i) => ({ hpt: 80 }));
@@ -340,6 +358,51 @@ export function exportInterviewsToExcel(data: InterviewExportRow[], filename?: s
 // existing buildQASheet hasAnswer check. No scoring, evaluation, transcript
 // storage, or database logic is touched — this only changes what feeds the
 // Excel export.
+//
+// ── EXCEL EXPORT FIX #2 (code answer missing for code questions) ────────────
+// ROOT CAUSE: l1AICodeAnswers can be stored two different ways depending on
+// how the backend pushed it — either one entry per OVERALL question index
+// (direct alignment), or one entry per CODE question only, i.e. a compacted
+// array that skips non-code questions (compacted alignment). The old logic
+// only ever assumed direct alignment (codeAnswers[i]) and otherwise fell
+// back to reading a single answer only when the code question happened to
+// be the very LAST question. That meant: (a) a compacted array read from the
+// wrong slot whenever a non-code question preceded a code question, and
+// (b) a second/earlier code question (not the last one) never got any
+// fallback at all — both silently rendered as "—" in the Code Answer column
+// even though the candidate had answered.
+//
+// FIX: build a map from overall question index -> code answer by trying BOTH
+// alignments — compacted (codeAnswers[k] for the k-th code question) and
+// direct (codeAnswers[i] when the array length matches the full question
+// list) — and use whichever produces a non-empty value. Falls back to the
+// single legacy field (l1AICodeAnswer/codeAnswer) only when l1AICodeAnswers
+// itself is completely absent, same as before. No other logic is touched.
+//
+// ── EXCEL EXPORT FIX #3 (mixed theory/coding — this pass) ───────────────────
+// ROOT CAUSE: neither buildExportRow nor buildQASheet ever had a reliable,
+// per-question TYPE field to work from. l1AIQuestions only ever stored
+// question TEXT, so "is this row coding or theory" was guessed here with a
+// text regex (/\bwrite\b|\bimplement\b|\bpseudocode\b/i) that: (a) has
+// nothing to do with the type the candidate's UI actually used to decide
+// whether to show a code editor, and (b) was then used to build the
+// "compacted" code-answer index map, so a question wrongly classified by
+// the regex could pull ANOTHER question's code answer into its row (or vice
+// versa) whenever the interview mixed theory and coding questions. There was
+// also no per-question SCORE/FEEDBACK column at all — only the aggregate
+// technical/communication/body/eye scores on the Summary sheet — so a
+// mixed interview's Q&A sheet could not show which specific question earned
+// which mark, only the overall total.
+//
+// FIX: /api/interview/score now saves an authoritative, index-aligned
+// l1AIQuestionTypes ('coding' | 'theory' per question) and l1AIQuestionResults
+// (per-question { type, answer/code, language, score, feedback }) on the
+// candidate doc. buildExportRow now reads those first for type detection,
+// score and feedback, and only falls back to the old text-regex heuristic
+// when a candidate doc predates this fix (l1AIQuestionTypes / l1AIQuestionResults
+// missing) — so already-exported theory-only and coding-only interviews are
+// unaffected. buildQASheet gains Type/Score/Feedback columns; existing
+// Question/Answer/Code/Time columns and their styling are unchanged.
 
 export function buildExportRow(candidateDoc: Record<string, any>): InterviewExportRow {
 
@@ -393,6 +456,11 @@ export function buildExportRow(candidateDoc: Record<string, any>): InterviewExpo
     candidateDoc.timings          ??
     [];
 
+    const codeAnswers: string[] =
+    Array.isArray(candidateDoc.l1AICodeAnswers)
+      ? candidateDoc.l1AICodeAnswers
+      : [];
+
   // ── FIX: fall back to the saved question COUNT when the question TEXT
   // array is empty. This is what distinguishes "questions were asked but
   // none were answered" (export all questions with placeholder text +
@@ -414,13 +482,75 @@ export function buildExportRow(candidateDoc: Record<string, any>): InterviewExpo
   const isCodeQ = (text: string) => /\bwrite\b|\bimplement\b|\bpseudocode\b/i.test(text);
   const lastQ   = effectiveQuestions.length - 1;
 
-  const questionsAndAnswers = effectiveQuestions.map((q, i) => ({
-    questionNumber:   i + 1,
-    questionText:     q,
-    answerTranscript: transcripts[i]?.trim() ?? '',
-    codeAnswer:       i === lastQ && isCodeQ(q) ? (candidateDoc.l1AICodeAnswer ?? candidateDoc.codeAnswer ?? '') : undefined,
-    timeTakenSeconds: timings[i],
-  }));
+  // ── MIXED THEORY/CODING FIX: authoritative per-question type, saved by
+  // /api/interview/score, index-aligned with effectiveQuestions. Every
+  // question is classified independently from this array — never inferred
+  // from the first question or from position. Falls back to the old text
+  // regex only for candidates scored before this field existed. ───────────
+  const savedTypes: Array<'coding' | 'theory' | undefined> =
+    Array.isArray(candidateDoc.l1AIQuestionTypes) ? candidateDoc.l1AIQuestionTypes : [];
+  const questionType = (i: number, text: string): 'coding' | 'theory' =>
+    savedTypes[i] === 'coding' || savedTypes[i] === 'theory'
+      ? (savedTypes[i] as 'coding' | 'theory')
+      : (isCodeQ(text) ? 'coding' : 'theory');
+
+  // ── MIXED THEORY/CODING FIX: authoritative per-question score/feedback,
+  // saved by /api/interview/score (l1AIQuestionResults), index-aligned.
+  // Every question keeps its OWN score regardless of type/order; falls back
+  // to '—' only for candidates scored before this field existed. ──────────
+  const savedResults: Array<{ score?: number | null; feedback?: string; code?: string; answer?: string } | undefined> =
+    Array.isArray(candidateDoc.l1AIQuestionResults) ? candidateDoc.l1AIQuestionResults : [];
+
+  // ── FIX #2: map overall question index -> code answer, trying both the
+  // compacted (code-questions-only) alignment and the direct (full-list)
+  // alignment, so a code answer is found regardless of how the backend
+  // indexed l1AICodeAnswers. Code-question indices now come from the
+  // authoritative saved type array first (falls back to the text regex
+  // only for pre-fix candidates), so a question misclassified by the
+  // regex can no longer pull in another question's code answer.
+  const codeQuestionIndices = effectiveQuestions
+    .map((q, i) => (questionType(i, q) === 'coding' ? i : -1))
+    .filter((i) => i !== -1);
+
+  const codeAnswerByIndex: Record<number, string> = {};
+  if (codeAnswers.length) {
+    // Try compacted alignment first: codeAnswers[k] -> the k-th code question
+    codeQuestionIndices.forEach((qIdx, k) => {
+      const val = codeAnswers[k];
+      if (val?.trim()) codeAnswerByIndex[qIdx] = val;
+    });
+    // Also try direct alignment (array already matches the full question list)
+    if (codeAnswers.length === effectiveQuestions.length) {
+      effectiveQuestions.forEach((_, i) => {
+        if (!codeAnswerByIndex[i] && codeAnswers[i]?.trim()) {
+          codeAnswerByIndex[i] = codeAnswers[i];
+        }
+      });
+    }
+  }
+
+  const questionsAndAnswers = effectiveQuestions.map((q, i) => {
+    const type = questionType(i, q);
+    const saved = savedResults[i];
+    const codeAnswer =
+      saved?.code?.trim()
+        ? saved.code
+        : codeAnswerByIndex[i] !== undefined
+          ? codeAnswerByIndex[i]
+          : (!codeAnswers.length && i === lastQ && type === 'coding'
+              ? (candidateDoc.l1AICodeAnswer ?? candidateDoc.codeAnswer ?? '')
+              : undefined);
+    return {
+      questionNumber:   i + 1,
+      questionType:     type,
+      questionText:     q,
+      answerTranscript: transcripts[i]?.trim() ?? '',
+      codeAnswer,
+      timeTakenSeconds: timings[i],
+      score:            saved?.score !== undefined && saved?.score !== null ? saved.score : undefined,
+      feedback:         saved?.feedback ?? '',
+    };
+  });
 
   return {
     candidateName:      candidateDoc.candidateName        ?? '',
