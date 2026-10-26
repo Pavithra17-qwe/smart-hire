@@ -1,73 +1,59 @@
 // app/api/interview/score/route.ts
 //
-// EYE-CONTACT-ONLY FIX (v4 — removes binary discretization)
-// ─────────────────────────────────────────────────────────────────────────
-// No scoring logic changed in this file except Eye Contact. Technical/
-// Communication/Body Language/Overall Score and all existing data-source
-// selection logic (hasVideoData / hasClientData / noValidFaceAtAll /
-// clamping / Firestore shape / response shape) are unchanged.
+// FIXES IN THIS VERSION
+// 1. RE-SCORE no longer wipes code answers. Code is rebuilt from EVERY saved
+//    source (l1AICodingResults[].code, l1AIQuestionResults[].code,
+//    l1AICodeAnswers[], legacy l1AICodeAnswer), not just l1AICodeAnswers.
+// 2. A FAILED re-score never writes anything (returns 502) — it can no longer
+//    overwrite good saved data with the manual-review fallback.
+// 3. The first-submission failure path now persists the code answers too.
+// 4. AI calls go through one helper: reasoning_effort low, bigger token budget,
+//    one retry, and a clear error when the model returns nothing.
+// 5. maxDuration raised so the function is not killed mid-evaluation.
+// 6. The real failure reason is saved to l1AIEvalError for diagnosis.
 //
-// ROOT CAUSE OF "always 50":
-//   A previous pass added a STAGE 2b discretization step that collapsed the
-//   real, continuously-calculated eye-contact percentage (correctly computed
-//   in lib/analyzeVideoFrames.ts across the FULL interview) into only two
-//   possible values: 100 (>= 50%) or 50 (< 50%). Any candidate whose
-//   full-interview "looking at camera" percentage was under 50% — which is
-//   common even with genuinely good eye contact, since the underlying
-//   per-frame judgment is deliberately strict — was forced to exactly 50,
-//   regardless of their true score.
-//
-// FIX: STAGE 2b discretization removed entirely. finalEyeContact now keeps
-// the real, continuous percentage produced upstream (from analyzeFrames()
-// or client MediaPipe) all the way through to the response and Firestore.
-// The only remaining forced value is 0, and only when there is genuinely
-// no usable face/video data at all (dataSource === 'default_no_data' or
-// faceVisiblePct === 0) — handled by the existing noValidFaceAtAll check,
-// which is unchanged.
-//
-// Body Language logic is completely untouched by this fix (it was never
-// discretized and had no 50-fallback issue).
-//
-// ─────────────────────────────────────────────────────────────────────────
-// RE-SCORE DATA-PRESERVATION FIX (body.isRescore)
-// ─────────────────────────────────────────────────────────────────────────
-// The "Re-score Interview" button used to post empty questions/videoUrls/
-// frames, which made this route save empty Q&A, 0 camera scores and a new
-// completion date over the candidate's real data. When the client sends
-// `isRescore: true`, this route now:
-//   1. reads the candidate's saved data (questions, transcripts, camera
-//      scores, gaze, flags, video URL, code answer, timings) as fallbacks,
-//   2. refuses (HTTP 422) instead of overwriting when there is nothing to
-//      re-score (zero answered questions),
-//   3. does NOT move l1AICompletedAt, and keeps the saved video/code/timings.
-// Behaviour for a normal (non re-score) submission is unchanged.
-//
-// ─────────────────────────────────────────────────────────────────────────
-// CODING-ANSWER SCORING FIX (body.codingSubmissions)
-// ─────────────────────────────────────────────────────────────────────────
-// Previously the candidate's code was appended to the generic interview
-// prompt as one unlabelled blob, with no rubric, and code alone did not
-// count as an "answer". Now:
-//   1. The client sends codingSubmissions[]: { index, question, code,
-//      language } — each code answer is tied to its own question index.
-//   2. Every coding submission is evaluated in its OWN isolated AI call
-//      (evaluateCodingAnswer) against ONLY that exact question — no JD,
-//      no resume, no other questions.
-//   3. Sub-scores (correctness/logic/edgeCases/codeQuality/efficiency) are
-//      weighted server-side into a 0-100 score per coding question.
-//   4. Each coding question's technical mark is decided by that evaluator
-//      score (scaled to 0-20), so it flows into technicalScore (50% of the
-//      overall score) deterministically.
-//   5. codingScore (avg) + codingResults[] are returned and saved
-//      (aiCodingScore/aiCodingResults on ai_interviews,
-//       l1AICodingScore/l1AICodingResults on candidates).
-//   6. Code-only answers (no speech) now count as answered.
+// Everything else (eye contact / body language logic, scoring rules, caps,
+// Firestore shape, response shape) is unchanged.
 
 import { NextRequest, NextResponse } from 'next/server';
 import { adminDb } from '@/lib/firebaseAdmin';
 import { FieldValue } from 'firebase-admin/firestore';
 import { analyzeFrames } from '@/lib/analyzeVideoFrames';
 
+export const maxDuration = 60;
+
+// ─── SHARED GROQ HELPER ──────────────────────────────────────────────────────
+async function groqChat(messages: any[], maxTokens: number, temperature: number): Promise<string> {
+  let lastErr = '';
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          messages,
+          temperature,
+          max_tokens: maxTokens,
+          reasoning_effort: 'low', // reasoning tokens count against max_tokens
+          response_format: { type: 'json_object' },
+        }),
+      });
+      if (!res.ok) {
+        lastErr = `Groq ${res.status}: ${(await res.text()).slice(0, 300)}`;
+        await new Promise(r => setTimeout(r, 1500 * attempt));
+        continue;
+      }
+      const data = await res.json();
+      const content: string = data.choices?.[0]?.message?.content || '';
+      if (content.trim()) return content;
+      lastErr = `Groq returned empty content (finish_reason: ${data.choices?.[0]?.finish_reason})`;
+    } catch (e: any) {
+      lastErr = e.message;
+    }
+  }
+  throw new Error(lastErr || 'Groq call failed');
+}
 
 // ─── CODING ANSWER EVALUATION (one isolated AI call per coding question) ─────
 interface CodingSubmission { index: number; question: string; code: string; language: string }
@@ -124,23 +110,14 @@ Output ONLY raw JSON, no markdown:
 {"correctness":0,"logic":0,"edgeCases":0,"codeQuality":0,"efficiency":0,"feedback":"<2-3 concise sentences: what works, what is wrong/missing>"}`;
 
   try {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${process.env.GROQ_API_KEY}` },
-      body: JSON.stringify({
-        model: 'openai/gpt-oss-120b',
-        messages: [
-          { role: 'system', content: 'You are a strict senior engineer grading one coding answer against one question. Output ONLY raw JSON.' },
-          { role: 'user', content: prompt },
-        ],
-        temperature: 0.1,
-        max_tokens: 2000,
-        response_format: { type: 'json_object' },
-      }),
-    });
-    if (!res.ok) throw new Error(`Groq ${res.status}`);
-    const data = await res.json();
-    const raw = data.choices?.[0]?.message?.content || '';
+    const raw = await groqChat(
+      [
+        { role: 'system', content: 'You are a strict senior engineer grading one coding answer against one question. Output ONLY raw JSON.' },
+        { role: 'user', content: prompt },
+      ],
+      3000,
+      0.1,
+    );
     const match = raw.replace(/```json|```/g, '').trim().match(/\{[\s\S]*\}/);
     if (!match) throw new Error('no JSON in response');
     const ev = JSON.parse(match[0]);
@@ -149,11 +126,10 @@ Output ONLY raw JSON, no markdown:
     const correctness = pct(ev.correctness), logic = pct(ev.logic), edgeCases = pct(ev.edgeCases);
     const codeQuality = pct(ev.codeQuality), efficiency = pct(ev.efficiency);
 
-    // Weighted server-side so the score is always consistent with the sub-scores
     let score = Math.round(
       correctness * 0.35 + logic * 0.25 + edgeCases * 0.15 + codeQuality * 0.10 + efficiency * 0.15
     );
-    if (correctness <= 20) score = Math.min(score, 35); // a wrong solution can't pass on style alone
+    if (correctness <= 20) score = Math.min(score, 35);
 
     return { ...base, score, correctness, logic, edgeCases, codeQuality, efficiency,
              feedback: String(ev.feedback || ''), evaluated: true };
@@ -163,18 +139,36 @@ Output ONLY raw JSON, no markdown:
   }
 }
 
+// A 'coding' question with no isolated evaluator result keeps its type and code.
+function buildCodingFallbackRow(
+  i: number,
+  q: string,
+  rawCode: string,
+  language: string,
+): { index: number; type: 'coding'; question: string; answer: string; code: string; language: string; score: null; feedback: string } {
+  return {
+    index: i,
+    type: 'coding',
+    question: q,
+    answer: rawCode,
+    code: rawCode,
+    language: language || '',
+    score: null,
+    feedback: rawCode
+      ? 'Not evaluated by the isolated coding grader — review manually.'
+      : 'Not answered.',
+  };
+}
+
 
 export async function POST(req: NextRequest) {
-
 
   let candidateId = '';
   let snap: FirebaseFirestore.QuerySnapshot | null = null;
 
-
-  // ── Hoisted so the catch block can still access whatever was computed
-  // before a downstream (e.g. Groq) failure ──────────────────────────────
+  // ── Hoisted so the catch block can still access what was computed earlier ──
   let finalEyeContact:   number | null = null;
-  let finalBodyLanguage: number | null = null; // raw, visual-only until STEP 10 blend
+  let finalBodyLanguage: number | null = null;
   let finalFacePct:      number | null = null;
   let finalGaze          = { center: 0, down: 0, side: 0, absent: 0 };
   let finalSuspicion:    string[] = [];
@@ -186,12 +180,13 @@ export async function POST(req: NextRequest) {
   let questionListOuter: string[] = [];
   let codingResultsOuter: CodingResult[] = [];
   let codingScoreOuter: number | null = null;
-  // ── MIXED THEORY/CODING FIX: per-question type + per-question result,
-  // index-aligned, hoisted so a downstream (e.g. Groq) failure still lets
-  // the catch block save whatever was resolved before the error. ─────────
   let resolvedTypesOuter: Array<'coding' | 'theory'> = [];
   let perQuestionResultsOuter: any[] = [];
-
+  let codeAnswersOuter: string[] = [];
+  let codeAnswerOuter: string = '';
+  let codeLanguageOuter: string = '';
+  let answerMapOuter: Array<{ transcript: string; hasVideo: boolean; code: string; language: string; answered: boolean }> = [];
+  let isRescoreOuter = false;
 
   const round = (n: number) => Math.round(n);
   const clampScore = (val: unknown, min = 0, max = 100) =>
@@ -208,14 +203,16 @@ export async function POST(req: NextRequest) {
       timings,
     } = body;
 
+    isRescoreOuter    = !!body.isRescore;
+    codeAnswersOuter  = Array.isArray(codeAnswers) ? codeAnswers : [];
+    codeAnswerOuter   = codeAnswer || '';
+    codeLanguageOuter = codeLanguage || '';
 
     candidateId = body.candidateId || '';
-
 
     if (!token) {
       return NextResponse.json({ error: 'Missing token' }, { status: 400 });
     }
-
 
     snap = await adminDb
       .collection('ai_interviews')
@@ -223,11 +220,9 @@ export async function POST(req: NextRequest) {
       .limit(1)
       .get();
 
-
     if (snap.empty) {
       return NextResponse.json({ error: 'Interview not found' }, { status: 404 });
     }
-
 
     const docData    = snap.docs[0].data();
 
@@ -238,9 +233,25 @@ export async function POST(req: NextRequest) {
       stored = cs.exists ? cs.data() : {};
     }
 
+    // ── Saved per-question data (empty arrays when not a re-score) ───────
+    const savedCodeArr: string[] = Array.isArray(stored.l1AICodeAnswers)     ? stored.l1AICodeAnswers     : [];
+    const savedCoding:  any[]    = Array.isArray(stored.l1AICodingResults)   ? stored.l1AICodingResults   : [];
+    const savedQRes:    any[]    = Array.isArray(stored.l1AIQuestionResults) ? stored.l1AIQuestionResults : [];
+    const savedTypesArr: any[]   = Array.isArray(stored.l1AIQuestionTypes)   ? stored.l1AIQuestionTypes   : [];
+
+    // Code for question i from ANY saved source, first non-empty wins
+    const storedCodeFor = (i: number): string => {
+      const c1 = savedCoding.find((r: any) => r?.index === i)?.code;
+      if (typeof c1 === 'string' && c1.trim()) return c1;
+      const c2 = savedQRes[i]?.code;
+      if (typeof c2 === 'string' && c2.trim()) return c2;
+      const c3 = savedCodeArr[i];
+      if (typeof c3 === 'string' && c3.trim()) return c3;
+      return '';
+    };
+
     const resumeText = docData.resumeText     || '';
     const jd         = docData.jobDescription || '';
-
 
     let questionList: string[] = Array.isArray(questions) && questions.length > 0
       ? questions
@@ -251,12 +262,9 @@ export async function POST(req: NextRequest) {
         .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
         .map((k, i) => am[k]?.question || `Question ${i + 1}`);
     }
-    questionListOuter = questionList; // hoisted so the catch block can save real question text
+    questionListOuter = questionList;
 
-
-    // ── CODING SUBMISSIONS: each code answer tied to its own question index.
-    // The question text is always taken from questionList[index] (the exact
-    // question shown to the candidate), never from another index. ──────────
+    // ── CODING SUBMISSIONS ───────────────────────────────────────────────
     let codingSubs: CodingSubmission[] = Array.isArray(body.codingSubmissions)
       ? body.codingSubmissions
           .filter((s: any) => Number.isInteger(s?.index) && s.index >= 0 && s.index < questionList.length)
@@ -268,50 +276,56 @@ export async function POST(req: NextRequest) {
           }))
       : [];
 
-    // Re-score: rebuild from what was saved on the candidate
+    // Re-score: rebuild from everything that was saved on the candidate
     if (codingSubs.length === 0 && body.isRescore) {
-      const savedCode: string[] = stored.l1AICodeAnswers || [];
-      const savedRes: any[]     = stored.l1AICodingResults || [];
-      const idxs = new Set<number>([
-        ...savedRes.map((r: any) => r.index as number),
-        ...savedCode.map((c, i) => (c?.trim() ? i : -1)).filter(i => i >= 0),
-      ]);
-      codingSubs = [...idxs].filter(i => i < questionList.length).sort((a, b) => a - b).map(i => ({
-        index: i, question: questionList[i], code: savedCode[i] || '',
-        language: savedRes.find((r: any) => r.index === i)?.language || 'unknown',
-      }));
+      const idxs = new Set<number>();
+      savedCoding.forEach((r: any) => { if (Number.isInteger(r?.index)) idxs.add(r.index); });
+      savedQRes.forEach((r: any, i: number) => { if (r?.type === 'coding') idxs.add(i); });
+      savedTypesArr.forEach((t: any, i: number) => { if (t === 'coding') idxs.add(i); });
+      savedCodeArr.forEach((c: string, i: number) => { if (c?.trim()) idxs.add(i); });
+
+      const sorted = [...idxs].filter(i => i >= 0 && i < questionList.length).sort((a, b) => a - b);
+      const legacyCode: string = String(stored.l1AICodeAnswer || stored.codeAnswer || '').trim();
+
+      codingSubs = sorted.map((i, pos) => {
+        let code = storedCodeFor(i);
+        // legacy single-field fallback for the last coding question
+        if (!code && legacyCode && pos === sorted.length - 1) code = legacyCode;
+        return {
+          index: i,
+          question: questionList[i],
+          code,
+          language:
+            savedCoding.find((r: any) => r?.index === i)?.language ||
+            savedQRes[i]?.language ||
+            'unknown',
+        };
+      });
+      console.log('[Score][Rescore] Rebuilt coding submissions:',
+        codingSubs.map(s => ({ q: s.index + 1, codeLen: s.code.length })));
     }
 
-    // ── MIXED THEORY/CODING FIX: resolve one type per question, by index,
-    // for ALL question orderings/combinations. Every question is classified
-    // independently — never inferred from questions[0] or the interview's
-    // overall shape. Priority: (1) the client's per-question `type` field,
-    // the same field already used to render the coding editor in the UI —
-    // this is authoritative because it is what the candidate actually saw;
-    // (2) whether a coding submission exists for that index (a coding
-    // question is always included in codingSubmissions even if left blank);
-    // (3) a text heuristic, kept only for legacy payloads that send neither.
+    // ── Resolve one type per question, by index ──────────────────────────
+    // On re-score the client sends no types, so use the saved ones.
+    const typeSource: any[] =
+      Array.isArray(questionTypes) && questionTypes.length ? questionTypes
+      : (body.isRescore ? savedTypesArr : []);
     const codingIndexSet = new Set<number>(codingSubs.map(s => s.index));
     const resolvedTypes: Array<'coding' | 'theory'> = questionList.map((q, i) => {
-      if (Array.isArray(questionTypes) && (questionTypes[i] === 'coding' || questionTypes[i] === 'theory')) {
-        return questionTypes[i];
-      }
+      if (typeSource[i] === 'coding' || typeSource[i] === 'theory') return typeSource[i];
       if (codingIndexSet.has(i)) return 'coding';
       return /\bwrite\b|\bimplement\b|\bpseudocode\b/i.test(q || '') ? 'coding' : 'theory';
     });
     resolvedTypesOuter = resolvedTypes;
     console.log('[Score][Mixed] Resolved per-question types:', resolvedTypes.map((t, i) => `Q${i + 1}:${t}`).join(', '));
 
-
     // ── Extract MediaPipe + integrity data from client ──────────────────
     const clientSuspicionFlags: string[] = Array.isArray(body.suspicionFlags)
       ? body.suspicionFlags : [];
 
-
     const clientGazeBreakdown: {
       center: number; down: number; side: number; absent: number;
     } = body.gazeBreakdown ?? { center: 0, down: 0, side: 0, absent: 0 };
-
 
     console.log('[Score] Incoming payload check:', {
       isRescore:          !!body.isRescore,
@@ -323,14 +337,9 @@ export async function POST(req: NextRequest) {
       clientGazeBreakdown,
       codingSubmissions:  codingSubs.map(s => ({ index: s.index, language: s.language, codeLen: s.code.length })),
     });
-    console.log('[EyeContact][DEBUG] STAGE 0 — Video loaded check / incoming client eye contact value:', clientEyeScore, 'clientFacePct:', clientFacePct);
-
 
     // ══════════════════════════════════════════════════════════════════
     // STEP A: Server-side video analysis + data-source selection.
-    // Runs UNCONDITIONALLY, regardless of whether the candidate answered
-    // any questions verbally — body language / eye contact are camera
-    // signals, not speech signals.
     // ══════════════════════════════════════════════════════════════════
     let videoEyeScore:   number  = -1;
     let videoBodyScore:  number  = -1;
@@ -339,19 +348,14 @@ export async function POST(req: NextRequest) {
     let videoSuspicion: string[] = [];
     let videoAnalysisMethod      = 'none';
 
-
     const videoFrames: string[] = Array.isArray(body.videoFrames) ? body.videoFrames : [];
     console.log('[Score] videoFrames received:', videoFrames.length);
-
 
     if (videoFrames.length >= 2) {
       try {
         console.log(`[Score] Analyzing ${videoFrames.length} frames directly...`);
-        console.log('[EyeContact][DEBUG] Video loaded successfully —', videoFrames.length, 'frames handed to analyzeFrames()');
         const analysisData = await analyzeFrames(videoFrames);
         console.log('[Score] analyzeFrames() raw output:', JSON.stringify(analysisData));
-        console.log('[EyeContact][DEBUG] STAGE 1 — analyzeFrames() returned eyeContactScore:', analysisData.eyeContactScore, 'faceVisiblePct:', analysisData.faceVisiblePct, 'method:', analysisData.method);
-
 
         if (analysisData.eyeContactScore >= 0) {
           videoEyeScore       = analysisData.eyeContactScore;
@@ -365,30 +369,22 @@ export async function POST(req: NextRequest) {
           });
         } else {
           console.warn('[Score] analyzeFrames() returned a negative/invalid eyeContactScore — treating as no data.');
-          console.warn('[EyeContact][DEBUG] STAGE 1 — eyeContactScore was negative (insufficient visual data), video data treated as unusable.');
         }
       } catch (err: any) {
         console.warn('[Score] Video analysis failed (non-fatal):', err.message);
-        console.warn('[EyeContact][DEBUG] STAGE 1 — analyzeFrames() threw:', err.message);
       }
     } else {
       console.log('[Score] Fewer than 2 frames received — skipping video analysis.');
-      console.log('[EyeContact][DEBUG] STAGE 1 — skipped (fewer than 2 video frames / no video available).');
     }
-
 
     console.log('[Score] Client MediaPipe scores received:', {
       clientEyeScore, clientBodyScore, clientFacePct, clientGazeBreakdown,
     });
 
-
-    // A source only counts as "valid data" if faceVisiblePct > 0 — a score
-    // of 0 paired with 0% face visibility means tracking never actually ran.
     const hasVideoData  = videoEyeScore >= 0 && videoBodyScore >= 0 && videoFacePct > 0;
     const hasClientData = typeof clientEyeScore === 'number' && clientEyeScore >= 0 &&
                           typeof clientBodyScore === 'number' && clientBodyScore >= 0 &&
                           typeof clientFacePct === 'number' && clientFacePct > 0;
-
 
     if (hasVideoData) {
       finalEyeContact   = videoEyeScore;
@@ -398,7 +394,6 @@ export async function POST(req: NextRequest) {
       finalSuspicion    = [...new Set([...videoSuspicion, ...clientSuspicionFlags])];
       dataSource        = `claude_vision_${videoAnalysisMethod}`;
       console.log('[Score] Data source selected: claude_vision (server video analysis)');
-      console.log('[EyeContact][DEBUG] Face detected via server video analysis — faceVisiblePct:', finalFacePct);
     } else if (hasClientData) {
       finalEyeContact   = clientEyeScore;
       finalBodyLanguage = clientBodyScore;
@@ -407,9 +402,7 @@ export async function POST(req: NextRequest) {
       finalSuspicion    = clientSuspicionFlags;
       dataSource        = 'client_mediapipe';
       console.log('[Score] Data source selected: client_mediapipe (server analysis unavailable/invalid)');
-      console.log('[EyeContact][DEBUG] Face detected via client MediaPipe — faceVisiblePct:', finalFacePct);
     } else if (body.isRescore && (stored.l1AIEyeContactScore > 0 || stored.l1AIBodyLanguageScore > 0)) {
-      // ── RE-SCORE: no new camera data — keep the originally captured scores ──
       finalEyeContact   = stored.l1AIEyeContactScore   ?? 0;
       finalBodyLanguage = stored.l1AIBodyLanguageScore ?? 0;
       finalGaze         = stored.l1AIGazeBreakdown ?? { center: 0, down: 0, side: 0, absent: 0 };
@@ -418,9 +411,6 @@ export async function POST(req: NextRequest) {
       dataSource        = 'preserved_from_original';
       console.log('[Score] Data source selected: preserved_from_original (re-score, camera scores kept)');
     } else {
-      // Neither server video analysis nor client MediaPipe produced usable
-      // face-tracking data. This is the ONLY case (besides faceVisiblePct
-      // === 0 below) where 0 is legitimate — no video/face data exists at all.
       finalEyeContact   = 0;
       finalBodyLanguage = 0;
       finalFacePct      = 0;
@@ -428,41 +418,17 @@ export async function POST(req: NextRequest) {
       finalSuspicion    = [];
       dataSource        = 'default_no_data';
       console.log('[Score] Data source selected: default_no_data — no usable face-tracking data from any source.');
-      console.log('[EyeContact][DEBUG] No face detected / no video / insufficient data — Eye Contact will be 0.');
     }
-    console.log('[EyeContact][DEBUG] STAGE 2 — dataSource:', dataSource, '-> finalEyeContact (pre zero-out check):', finalEyeContact, 'finalFacePct:', finalFacePct);
 
-
-    // ══════════════════════════════════════════════════════════════════
-    // EYE CONTACT FIX — STAGE 2b (v4): NO discretization.
-    // finalEyeContact is kept exactly as the real, continuous percentage
-    // of the FULL interview the candidate was judged to be looking at the
-    // camera (from analyzeFrames()'s full-video analysis, or client
-    // MediaPipe). Do NOT collapse this into 100/50 buckets — that was the
-    // root cause of the "always 50" bug. The only legitimate forced value
-    // is 0, applied below by the existing noValidFaceAtAll check for
-    // genuine "no data" cases.
-    // ══════════════════════════════════════════════════════════════════
-    console.log('[EyeContact][DEBUG] STAGE 2b — Eye Contact kept as real analyzed percentage (no discretization applied):', finalEyeContact);
-
-
-    // ── FIX 1 (unchanged): proportional scoring, no arbitrary
-    // threshold zero-out. 0 is only correct when there is NO valid
-    // face/video at all — handled by dataSource === 'default_no_data' or
-    // faceVisiblePct === 0 (video existed but no face was ever detected).
     const noValidFaceAtAll =
       dataSource === 'default_no_data' ||
       (finalFacePct !== null && finalFacePct === 0);
-
 
     if (noValidFaceAtAll) {
       finalEyeContact   = 0;
       finalBodyLanguage = 0;
     }
-    console.log('[EyeContact][DEBUG] STAGE 3 — noValidFaceAtAll:', noValidFaceAtAll, '-> finalEyeContact (post zero-out check):', finalEyeContact);
 
-
-    // ── Build the human-readable body-language feedback string ─────────
     if (dataSource === 'default_no_data') {
       bodyLanguageFeedback = 'No usable camera tracking data was available for this session (no video recorded, or face was never detected).';
     } else if (noValidFaceAtAll) {
@@ -481,7 +447,6 @@ export async function POST(req: NextRequest) {
       bodyLanguageFeedback = `Eye contact was ${finalGaze.center}% — candidate should look more directly at the camera.`;
     }
 
-
     console.log('[Score] Visual (pre-blend) eye/body scores:', {
       eyeContact:   finalEyeContact,
       bodyLanguage: finalBodyLanguage,
@@ -490,15 +455,12 @@ export async function POST(req: NextRequest) {
       gaze:         finalGaze,
     });
 
-
     // ── STEP 1: Get transcripts ─────────────────────────────────────────
     const clientTranscripts: string[] = Array.isArray(body.transcripts)
       ? body.transcripts : [];
 
-
     let transcripts: string[]   = [];
     let existingAnswers: any[]  = [];
-
 
     if (Array.isArray(clientTranscripts) && clientTranscripts.length > 0) {
       console.log('[Score] Using client transcripts');
@@ -512,42 +474,31 @@ export async function POST(req: NextRequest) {
       Array.isArray(stored.l1AITranscripts) &&
       stored.l1AITranscripts.some((t: string) => t?.trim())
     ) {
-      // ── RE-SCORE: reuse the transcripts already saved on the candidate ──
       console.log('[Score] Re-score: using transcripts saved on candidate doc');
       transcripts     = questionList.map((_, i) => (stored.l1AITranscripts[i] || '').trim());
       existingAnswers = questionList.map((_, i) => ({ videoUrl: '', transcript: transcripts[i] }));
     } else {
       console.log('[Score] Falling back to Firestore answers_map');
-      // The wait only exists to let a live submission finish writing answers_map;
-      // a re-score runs long after the interview, so skip it.
       if (!body.isRescore) await new Promise(r => setTimeout(r, 12000));
-
 
       const freshSnap  = await adminDb.collection('ai_interviews')
         .where('token', '==', token).limit(1).get();
       const freshData  = freshSnap.empty ? docData : freshSnap.docs[0].data();
       const answersMap = freshData.answers_map || {};
 
-
       console.log('[Score] answers_map keys:', Object.keys(answersMap));
       transcripts     = questionList.map((_, i) => answersMap[`q${i}`]?.transcript || '');
       existingAnswers = questionList.map((_, i) => answersMap[`q${i}`] || null);
     }
 
-
     transcriptsOuter = transcripts;
-
 
     console.log('[Score] Transcripts:', transcripts.map((t, i) =>
       `Q${i+1}: "${t.substring(0, 50)}"`));
 
-
     // ── STEP 2: Classify answers ────────────────────────────────────────
-    // A question with submitted code counts as answered even if the
-    // candidate said nothing (code-only answer).
     const isRealAnswer = (t: string) =>
       t?.trim().length >= 3 && t.trim().split(/\s+/).filter(Boolean).length >= 1;
-
 
     const codeByIdx = new Map<number, CodingSubmission>(
       codingSubs.map(s => [s.index, s] as [number, CodingSubmission])
@@ -565,19 +516,22 @@ export async function POST(req: NextRequest) {
         answered:   isRealAnswer(transcripts[i] || '') || code.length >= 3,
       };
     });
+    answerMapOuter = answerMap;
 
+    // Code answers array to persist: client's array, else the saved one,
+    // else rebuilt from the submissions we just resolved. Never blank.
+    const codeAnswersToSave: string[] =
+      Array.isArray(codeAnswers) ? codeAnswers
+      : (savedCodeArr.some((c: string) => c?.trim()) ? savedCodeArr
+      : questionList.map((_, i) => codeByIdx.get(i)?.code || ''));
 
     const answeredCount  = answerMap.filter(a => a.answered).length;
     const totalQuestions = questionList.length;
     answeredCountOuter  = answeredCount;
     totalQuestionsOuter = totalQuestions;
 
-
     console.log(`[Score] Answered ${answeredCount}/${totalQuestions}`);
 
-
-    // ── RE-SCORE GUARD: nothing to re-score → refuse instead of overwriting
-    // the candidate's existing data with empty values ─────────────────────
     if (body.isRescore && answeredCount === 0) {
       console.warn('[Score] Re-score refused — no saved answers found. Existing data left unchanged.');
       return NextResponse.json(
@@ -586,10 +540,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-
-    // ── STEP 2.4: CODING EVALUATION — one isolated AI call per coding
-    // question, judged ONLY against that exact question. Runs before the
-    // theory call so results survive a theory-call failure. ────────────────
+    // ── STEP 2.4: CODING EVALUATION ─────────────────────────────────────
     const codingResults: CodingResult[] = await Promise.all(codingSubs.map(evaluateCodingAnswer));
     const scoredCoding = codingResults.filter(r => r.evaluated && r.score !== null);
     const codingScore: number | null = scoredCoding.length
@@ -604,13 +555,33 @@ export async function POST(req: NextRequest) {
       codeQuality: r.codeQuality, efficiency: r.efficiency,
     })), '-> codingScore:', codingScore);
 
+    // ── VIDEO URL RESOLUTION ────────────────────────────────────────────
+    const firstUrl = (arr: any): string =>
+      Array.isArray(arr) ? (arr.find((u: any) => typeof u === 'string' && u.trim()) || '') : '';
+    const answersUrl = (arr: any): string =>
+      Array.isArray(arr) ? (arr.find((v: any) => v?.videoUrl)?.videoUrl || '') : '';
 
-    // ── STEP 2.5: Short-circuit — zero meaningful VERBAL responses (UNCHANGED
-    // Technical/Communication logic; body/eye still camera-derived) ────────
+    let resolvedVideoUrl: string =
+      firstUrl(videoUrls) ||
+      stored.l1AIVideoUrl ||
+      answersUrl(stored.videoAnswers) ||
+      docData.videoUrl ||
+      answersUrl(docData.videoAnswers) ||
+      '';
+
+    if (!resolvedVideoUrl && candidateId) {
+      try {
+        const cs = await adminDb.doc(`candidates/${candidateId}`).get();
+        const cd: any = cs.exists ? cs.data() : {};
+        resolvedVideoUrl = cd.l1AIVideoUrl || answersUrl(cd.videoAnswers) || '';
+      } catch (e: any) {
+        console.warn('[Score] Could not resolve video URL from candidate doc:', e.message);
+      }
+    }
+    console.log('[Score] Resolved video URL:', resolvedVideoUrl || '(none)');
+
+    // ── STEP 2.5: Short-circuit — zero meaningful responses ─────────────
     if (answeredCount === 0) {
-      // Every question still gets its own row: coding questions keep their
-      // isolated evaluator result (code-only answers are possible even when
-      // nothing was said), theory questions are marked not-answered.
       const codingByIndexZero = new Map<number, CodingResult>(codingResults.map(r => [r.index, r]));
       const perQuestionResultsZero = questionList.map((q, i) => {
         const type = resolvedTypes[i];
@@ -621,6 +592,13 @@ export async function POST(req: NextRequest) {
             answer: coding.code, code: coding.code, language: coding.language,
             score: coding.score, feedback: coding.feedback,
           };
+        }
+        if (type === 'coding') {
+          const rawCode =
+            (Array.isArray(codeAnswers) ? codeAnswers[i] : '') ||
+            (i === questionList.length - 1 ? (codeAnswer || '') : '') ||
+            '';
+          return buildCodingFallbackRow(i, q, rawCode, codeLanguage || '');
         }
         return {
           index: i, type, question: q,
@@ -647,19 +625,10 @@ export async function POST(req: NextRequest) {
         strengths:             ['None'] as string[],
         improvements:          ['Candidate did not provide any spoken responses during the interview.'] as string[],
         evaluationStatus:      'evaluated',
-        l1AICodeAnswers: Array.isArray(codeAnswers) ? codeAnswers : (stored.l1AICodeAnswers || []),
+        l1AICodeAnswers:       codeAnswersToSave,
         codingScore,
         codingResults,
       };
-
-
-      console.log('[Score] No verbal responses — skipping Groq technical/communication evaluation. Body/eye scores still computed from camera data:', {
-        bodyLanguageScore: noEvalResult.bodyLanguageScore,
-        eyeContactScore:   noEvalResult.eyeContactScore,
-        source:            dataSource,
-      });
-      console.log('[EyeContact][DEBUG] STAGE 4 (no-verbal-answer path) — eyeContactScore returned to client:', noEvalResult.eyeContactScore);
-
 
       await snap.docs[0].ref.update({
         status:                  'completed',
@@ -689,16 +658,14 @@ export async function POST(req: NextRequest) {
         questionTypes:           noEvalResult.questionTypes,
         questionResults:         noEvalResult.perQuestionResults,
       });
-      console.log('[EyeContact][DEBUG] STAGE 5 (no-verbal-answer path) — Eye Contact score saved to Firestore:', noEvalResult.eyeContactScore);
-
 
       if (candidateId) {
         await adminDb.doc(`candidates/${candidateId}`).update({
           l1AIStatus:              'completed',
           l1AIScore:               0,
-          l1AIVideoUrl:            videoUrls?.[0] || '',
-          l1AICodeAnswer:          codeAnswer || '',
-          l1AICodeAnswers:         Array.isArray(codeAnswers) ? codeAnswers : (stored.l1AICodeAnswers || []),
+          ...(resolvedVideoUrl ? { l1AIVideoUrl: resolvedVideoUrl } : {}),
+          l1AICodeAnswer:          codeAnswer || stored.l1AICodeAnswer || '',
+          l1AICodeAnswers:         codeAnswersToSave,
           l1AITechnicalScore:      0,
           l1AICommunicationScore:  0,
           l1AIBodyLanguageScore:   noEvalResult.bodyLanguageScore,
@@ -712,29 +679,26 @@ export async function POST(req: NextRequest) {
           l1AIImprovements:        noEvalResult.improvements,
           l1AIAnsweredCount:       0,
           l1AITotalQuestions:      totalQuestions,
-          l1AICompletedAt:         FieldValue.serverTimestamp(),
+          ...(body.isRescore ? {} : { l1AICompletedAt: FieldValue.serverTimestamp() }),
           lastUpdated:             FieldValue.serverTimestamp(),
           l1AISuspicionFlags:      finalSuspicion,
           l1AIGazeBreakdown:       finalGaze,
           l1AIIntegrityStatus:     finalSuspicion.length > 0 ? 'flagged' : 'clean',
           l1AIQuestions:           questionList,
           l1AITranscripts:         transcripts,
-          l1AITimings:             Array.isArray(timings) ? timings : [],
+          l1AITimings:             Array.isArray(timings) && timings.length ? timings : (stored.l1AITimings || []),
           l1AIVideoAnalysisSource: dataSource,
           l1AIEvaluationStatus:    noEvalResult.evaluationStatus,
           l1AIQuestionTypes:       noEvalResult.questionTypes,
           l1AIQuestionResults:     noEvalResult.perQuestionResults,
+          l1AIEvalError:           FieldValue.delete(),
         });
       }
 
-
-      console.log('[EyeContact][DEBUG] STAGE 6 (no-verbal-answer path) — Eye Contact score returned to UI:', noEvalResult.eyeContactScore);
       return NextResponse.json(noEvalResult);
     }
 
-
-    // ── STEP 5: Build answers text — each code block sits under its OWN
-    // question so answers from different questions are never mixed ─────────
+    // ── STEP 5: Build answers text ──────────────────────────────────────
     const answersText = answerMap.map((a, i) => {
       const codeBlock = a.code
         ? `\nSubmitted code (${a.language}) — for THIS question only:\n${a.code}`
@@ -748,19 +712,15 @@ export async function POST(req: NextRequest) {
       }
     }).join('\n\n');
 
-
-    // Legacy merged blob only when the client didn't send codingSubmissions
     const codeSection = !codingSubs.length && codeAnswer?.trim()
       ? `\nCODING SUBMISSION (${codeLanguage || 'unknown'}):\n${codeAnswer.trim()}`
       : '';
-
 
     const timingsSection = Array.isArray(timings) && timings.length > 0
       ? `\nTIME TAKEN PER QUESTION (seconds): ${timings.map((t: number, i: number) => `Q${i+1}: ${t}s`).join(', ')}\nNote: very short answers (under 15s) likely lack depth.`
       : '';
 
-
-    // ── STEP 6 & 7: Groq prompt + call ──────────────────────────────────────
+    // ── STEP 6 & 7: Groq prompt + call ──────────────────────────────────
     const prompt = `You are a fair and balanced interviewer scoring a ${jobRole} candidate.
 
 
@@ -868,48 +828,20 @@ Output ONLY raw JSON, no markdown, no backticks:
   "improvements": ["<gap 1>", "<gap 2>"]
 }`;
 
-
-    const groqRes = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method:  'POST',
-      headers: {
-        'Content-Type':  'application/json',
-        'Authorization': `Bearer ${process.env.GROQ_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model:       'openai/gpt-oss-120b',
-        messages: [
-          {
-            role:    'system',
-            content:  'You are a fair technical interviewer. Answers come from speech-to-text — judge the substance and intent, not transcription artifacts. Be encouraging where merit exists. Output ONLY raw JSON.',
-          },
-          { role: 'user', content: prompt },
-        ],
-        temperature: 0.2,
-        max_tokens:  1500, // was 1000 — output now also carries questionTechnicalMarks
-        response_format: {
-          type: 'json_object',
+    const content = await groqChat(
+      [
+        {
+          role: 'system',
+          content: 'You are a fair technical interviewer. Answers come from speech-to-text — judge the substance and intent, not transcription artifacts. Be encouraging where merit exists. Output ONLY raw JSON.',
         },
-      }),
-
-    });
-
-
-    if (!groqRes.ok) {
-      throw new Error(`Groq API ${groqRes.status}: ${await groqRes.text()}`);
-    }
-
-
-    const groqData = await groqRes.json();
-
-    const content = groqData.choices?.[0]?.message?.content || '';
+        { role: 'user', content: prompt },
+      ],
+      4000, // reasoning tokens share this budget
+      0.2,
+    );
 
     console.log('[Score] Groq raw:', content.substring(0, 1000));
 
-    if (!content) {
-      throw new Error('Groq returned an empty response');
-    }
-
-    // const ev = JSON.parse(content);
     let ev: any;
     try {
       const cleaned = content.replace(/```json|```/g, '').trim();
@@ -920,14 +852,10 @@ Output ONLY raw JSON, no markdown, no backticks:
       throw new Error(`Groq returned unparseable JSON: ${parseErr.message}`);
     }
 
-
     // ── STEP 8: Clamp technical/communication scores ────────────────────
     let tech = clampScore(ev.technicalScore);
     const comm = clampScore(ev.communicationScore);
 
-    // Each evaluated coding question's technical mark is decided by its own
-    // isolated evaluator score (scaled 0-100 → 0-20), not by the general
-    // interview model. Non-coding questions keep the model's marks.
     const evaluatedCoding = codingResults.filter(r => r.evaluated && r.score !== null);
     if (evaluatedCoding.length > 0) {
       const marks: number[] | null =
@@ -938,8 +866,6 @@ Output ONLY raw JSON, no markdown, no backticks:
         evaluatedCoding.forEach(r => { marks[r.index] = ((r.score as number) / 100) * 20; });
         tech = clampScore((marks.reduce((a, b) => a + b, 0) / (totalQuestions * 20)) * 100);
       } else {
-        // Fallback if the model omitted the per-question array: non-coding
-        // questions take the model's average, coding questions their own score.
         const n = evaluatedCoding.length;
         const codingSum = evaluatedCoding.reduce((a, r) => a + (r.score as number), 0);
         tech = clampScore((tech * (totalQuestions - n) + codingSum) / totalQuestions);
@@ -947,12 +873,6 @@ Output ONLY raw JSON, no markdown, no backticks:
       console.log('[Score][Coding] technicalScore after coding override:', tech);
     }
 
-    // ── MIXED THEORY/CODING FIX: one score + one feedback per question,
-    // in original order, mapped by index/identity (never by type alone).
-    // Coding questions use their own isolated evaluator result; theory
-    // questions use the per-question mark/feedback from this same Groq
-    // call. An unanswered question of either type is scored 0 without
-    // affecting any other question's score. ─────────────────────────────
     const questionFeedbackArr: string[] =
       Array.isArray(ev.questionFeedback) && ev.questionFeedback.length === totalQuestions
         ? ev.questionFeedback.map((f: any) => String(f || ''))
@@ -974,8 +894,16 @@ Output ONLY raw JSON, no markdown, no backticks:
         };
       }
       const a = answerMap[i];
+      if (type === 'coding') {
+        const rawCode =
+          a.code ||
+          (Array.isArray(codeAnswers) ? codeAnswers[i] : '') ||
+          (i === questionList.length - 1 ? (codeAnswer || '') : '') ||
+          '';
+        return buildCodingFallbackRow(i, q, rawCode, a.language || codeLanguage || '');
+      }
       return {
-        index: i, type: 'theory' as const, question: q,
+        index: i, type, question: q,
         answer: a?.transcript || '', code: '', language: '',
         score: a?.answered ? clampScore((questionMarksArr[i] / 20) * 100) : 0,
         feedback: a?.answered ? (questionFeedbackArr[i] || 'Evaluated as part of the overall interview.') : 'Not answered.',
@@ -984,17 +912,11 @@ Output ONLY raw JSON, no markdown, no backticks:
     perQuestionResultsOuter = perQuestionResults;
     console.log('[Score][Mixed] Per-question results:', perQuestionResults.map(r => `Q${r.index + 1}(${r.type}):${r.score}`).join(', '));
 
-
-    // ══════════════════════════════════════════════════════════════════
-    // FIX 2 (unchanged): Body Language may take overall interview
-    // behavior as a small supporting signal. Never reads or writes
-    // tech/comm. Eye contact is intentionally left OUT of this blend —
-    // it stays a pure reflection of camera gaze behavior.
-    // ══════════════════════════════════════════════════════════════════
+    // ── Body language blend (unchanged) ─────────────────────────────────
     const visualBodyLanguage = finalBodyLanguage ?? 0;
 
     if (!noValidFaceAtAll) {
-      const answerQualityAvg = (tech + comm) / 2; // 0-100, purely for the blend
+      const answerQualityAvg = (tech + comm) / 2;
       const blended = visualBodyLanguage * 0.85 + answerQualityAvg * 0.15;
       finalBodyLanguage = Math.round(Math.max(0, Math.min(100, blended)));
 
@@ -1002,12 +924,8 @@ Output ONLY raw JSON, no markdown, no backticks:
         visualBodyLanguage, answerQualityAvg, blendedBodyLanguage: finalBodyLanguage,
       });
     }
-    // finalEyeContact is untouched here — stays purely camera-derived,
-    // as the real continuous percentage (no discretization).
-    console.log('[EyeContact][DEBUG] STAGE 6 (post Groq, pre-overall) — finalEyeContact still:', finalEyeContact);
 
-
-    // ── STEP 10: Overall score (weighted) + caps (UNCHANGED) ─────────────
+    // ── STEP 10: Overall score (weighted) + caps (unchanged) ────────────
     const computedOverall = round(
       tech                       * 0.50 +
       comm                       * 0.35 +
@@ -1015,23 +933,19 @@ Output ONLY raw JSON, no markdown, no backticks:
       (finalEyeContact ?? 0)     * 0.075,
     );
 
-
     const overallCap =
       answeredCount === 1 ? 45 :
       answeredCount === 2 ? 65 :
       answeredCount === 3 ? 80 :
       answeredCount === 4 ? 90 : 100;
 
-
     const finalOverall = Math.min(computedOverall, overallCap);
-
 
     let recommendation = String(ev.recommendation ?? 'No');
     if (answeredCount === 1 && finalOverall < 50)       recommendation = 'No';
     else if (answeredCount <= 2 && finalOverall < 60)   recommendation = 'Maybe';
     if (finalSuspicion.length >= 2 && recommendation === 'Strong Yes') recommendation = 'Yes';
     if (finalSuspicion.length >= 3)                                     recommendation = 'Maybe';
-
 
     const result = {
       score:                 finalOverall,
@@ -1052,8 +966,6 @@ Output ONLY raw JSON, no markdown, no backticks:
       improvements:          Array.isArray(ev.improvements) ? ev.improvements : [],
       evaluationStatus:      'evaluated',
     };
-    console.log('[EyeContact][DEBUG] STAGE 7 — clampScore(finalEyeContact) = eyeContactScore in result object:', result.eyeContactScore);
-
 
     console.log('[Score] Final result (pre-response):', {
       overall:   result.score,
@@ -1067,8 +979,7 @@ Output ONLY raw JSON, no markdown, no backticks:
       integrity: finalSuspicion.length > 0 ? finalSuspicion : 'clean',
     });
 
-
-    // ── STEP 11: Save to Firestore ───────────────────────────────────────
+    // ── STEP 11: Save to Firestore ──────────────────────────────────────
     await snap.docs[0].ref.update({
       status:                  'completed',
       aiScore:                 result.score,
@@ -1097,17 +1008,14 @@ Output ONLY raw JSON, no markdown, no backticks:
       questionTypes:           result.questionTypes,
       questionResults:         result.perQuestionResults,
     });
-    console.log('[EyeContact][DEBUG] STAGE 8 — Eye Contact score saved to Firestore (ai_interviews doc):', result.eyeContactScore);
-
 
     if (candidateId) {
       await adminDb.doc(`candidates/${candidateId}`).update({
         l1AIStatus:              'completed',
         l1AIScore:               result.score,
-        // Re-score keeps the saved recording / code answer / timings instead of blanking them
-        l1AIVideoUrl:            videoUrls?.[0] || stored.l1AIVideoUrl || '',
+        ...(resolvedVideoUrl ? { l1AIVideoUrl: resolvedVideoUrl } : {}),
         l1AICodeAnswer:          codeAnswer || stored.l1AICodeAnswer || '',
-        l1AICodeAnswers:         Array.isArray(codeAnswers) ? codeAnswers : (stored.l1AICodeAnswers || []),
+        l1AICodeAnswers:         codeAnswersToSave,
         l1AITechnicalScore:      result.technicalScore,
         l1AICommunicationScore:  result.communicationScore,
         l1AIBodyLanguageScore:   result.bodyLanguageScore,
@@ -1121,7 +1029,6 @@ Output ONLY raw JSON, no markdown, no backticks:
         l1AIImprovements:        result.improvements,
         l1AIAnsweredCount:       answeredCount,
         l1AITotalQuestions:      totalQuestions,
-        // A re-score must not move the original interview completion date
         ...(body.isRescore ? {} : { l1AICompletedAt: FieldValue.serverTimestamp() }),
         lastUpdated:             FieldValue.serverTimestamp(),
         l1AISuspicionFlags:      finalSuspicion,
@@ -1134,36 +1041,29 @@ Output ONLY raw JSON, no markdown, no backticks:
         l1AIEvaluationStatus:    'evaluated',
         l1AIQuestionTypes:       result.questionTypes,
         l1AIQuestionResults:     result.perQuestionResults,
+        l1AIEvalError:           FieldValue.delete(),
       });
-      console.log('[EyeContact][DEBUG] STAGE 9 — Eye Contact score saved to Firestore (candidate doc):', result.eyeContactScore);
     }
 
-
-    console.log('[EyeContact][DEBUG] STAGE 10 — Eye Contact score returned to UI:', result.eyeContactScore);
     return NextResponse.json(result);
-
 
   } catch (err: any) {
     console.error('[Score] Error:', err.message);
 
+    // ── A failed RE-SCORE must never overwrite good saved data ───────────
+    if (isRescoreOuter) {
+      return NextResponse.json(
+        { error: `Re-scoring failed: ${err.message}. Existing data was left unchanged.` },
+        { status: 502 }
+      );
+    }
 
-    // If video/MediaPipe scoring already completed successfully before this
-    // error occurred (e.g. Groq failed), preserve those real scores instead
-    // of overwriting them with 0. Only technical/communication — the part
-    // that actually failed — falls back to "Manual Review".
     const hasPreservedVideoScores = finalEyeContact !== null && finalBodyLanguage !== null;
-
 
     console.log('[Score] Entering error fallback. Preserved video scores available:', hasPreservedVideoScores, {
       finalEyeContact, finalBodyLanguage, dataSource,
     });
-    console.log('[EyeContact][DEBUG] STAGE ERR — in catch block, finalEyeContact:', finalEyeContact, 'will be preserved:', hasPreservedVideoScores);
 
-    // If the isolated coding evaluations already finished (they run before
-    // the Groq theory/technical call), keep each coding question's own
-    // score/feedback. Theory questions couldn't be scored this pass — mark
-    // them for manual review individually rather than losing the per-
-    // question structure entirely.
     if (perQuestionResultsOuter.length === 0 && questionListOuter.length > 0) {
       const codingByIndexErr = new Map<number, CodingResult>(codingResultsOuter.map(r => [r.index, r]));
       perQuestionResultsOuter = questionListOuter.map((q, i) => {
@@ -1175,6 +1075,14 @@ Output ONLY raw JSON, no markdown, no backticks:
             answer: coding.code, code: coding.code, language: coding.language,
             score: coding.score, feedback: coding.feedback,
           };
+        }
+        if (type === 'coding') {
+          const rawCode =
+            answerMapOuter[i]?.code ||
+            codeAnswersOuter[i] ||
+            (i === questionListOuter.length - 1 ? codeAnswerOuter : '') ||
+            '';
+          return buildCodingFallbackRow(i, q, rawCode, answerMapOuter[i]?.language || codeLanguageOuter);
         }
         return {
           index: i, type, question: q,
@@ -1199,10 +1107,12 @@ Output ONLY raw JSON, no markdown, no backticks:
       technicalFeedback: '', communicationFeedback: '',
       bodyLanguageFeedback: hasPreservedVideoScores ? bodyLanguageFeedback : '',
       recommendation: 'Manual Review', strengths: [], improvements: [],
+      evaluationError: err.message,
     };
 
-    console.log('[EyeContact][DEBUG] STAGE ERR — Eye Contact score returned to UI (fallback path):', fallback.eyeContactScore);
-
+    // Persist the code answers even when scoring failed, so a later re-score
+    // (or the Excel export) still has them.
+    const hasAnyCode = codeAnswersOuter.some(c => c?.trim());
 
     try {
       if (candidateId) {
@@ -1228,6 +1138,9 @@ Output ONLY raw JSON, no markdown, no backticks:
           lastUpdated:           FieldValue.serverTimestamp(),
           l1AIQuestionTypes:     fallback.questionTypes,
           l1AIQuestionResults:   fallback.perQuestionResults,
+          l1AIEvalError:         err.message,
+          ...(hasAnyCode ? { l1AICodeAnswers: codeAnswersOuter } : {}),
+          ...(codeAnswerOuter ? { l1AICodeAnswer: codeAnswerOuter } : {}),
         });
       }
       if (snap && !snap.empty) {
@@ -1243,10 +1156,10 @@ Output ONLY raw JSON, no markdown, no backticks:
           scoredAt:            FieldValue.serverTimestamp(),
           questionTypes:       fallback.questionTypes,
           questionResults:     fallback.perQuestionResults,
+          evalError:           err.message,
         });
       }
     } catch (_) {}
-
 
     return NextResponse.json(fallback);
   }

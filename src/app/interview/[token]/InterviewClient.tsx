@@ -23,7 +23,6 @@ interface CandidateInfo {
   resumeText: string;
   jobDescription: string;
   linkSentAt: string | number;
-  
 
   interviewMode?: 'ai' | 'manual';
   projectQuestions?: Array<{
@@ -51,8 +50,8 @@ interface Question {
   recorded: boolean;
   blob: Blob | null;
   timerSeconds?: number;
-  type?: 'theory' | 'coding';          // ← ADD
-  languages?: string[]; 
+  type?: 'theory' | 'coding';
+  languages?: string[];
 }
 
 // ─── COUNTDOWN HOOK ───────────────────────────────────────────────────────────
@@ -140,14 +139,11 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
   const [timerActive, setTimerActive] = useState(false);
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // ── FIX 1: Changed from string[] array to Record<number,string> object ──────
-  // Array had sparse-index gaps causing undefined reads.
-  // Record<number,string> gives explicit key access with no gaps.
+  // Record<number,string> gives explicit key access with no sparse-index gaps.
   const speechTranscriptRef = useRef<Record<number, string>>({});
 
   const recognitionRef    = useRef<any>(null);
   const interimTranscriptRef = useRef<Record<number, string>>({});
-  // FIX 1 continued: Two new refs to control auto-restart and track current Q
   const recActiveRef      = useRef<boolean>(false);  // stops the restart loop
   const recQIdxRef        = useRef<number>(0);       // always current question index
 
@@ -181,85 +177,80 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
       setResendLoading(false);
     }
   };
+
   // ── End Session handler ──────────────────────────────────────────────────────
   const handleEndSession = async () => {
-  if (sessionLockRef.current) return;
-  sessionLockRef.current = true;
-  _sessionEnded = true;
+    if (sessionLockRef.current) return;
+    sessionLockRef.current = true;
+    _sessionEnded = true;
 
-  if (countdownRef.current) clearInterval(countdownRef.current);
-  if (recTimerRef.current) clearInterval(recTimerRef.current);
+    if (countdownRef.current) clearInterval(countdownRef.current);
+    if (recTimerRef.current) clearInterval(recTimerRef.current);
 
-  try {
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== 'inactive') recorder.stop();
-  } catch (_) {}
+    try {
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+    } catch (_) {}
 
-  stopAllMedia();
-  stopSpeechRecognition();
+    stopAllMedia();
+    stopSpeechRecognition();
 
-  // ── Direct Firestore write ──────────────────────────────────────────
-  try {
-    const { db } = await import('@/lib/firebase');
-    const { doc, updateDoc, collection, query, where, getDocs, Timestamp } = await import('firebase/firestore');
+    // ── Direct Firestore write ──────────────────────────────────────────
+    try {
+      const { db } = await import('@/lib/firebase');
+      const { doc, updateDoc, collection, query, where, getDocs, Timestamp } = await import('firebase/firestore');
 
-    console.log('[EndSession] Searching for token:', candidate.token);
+      console.log('[EndSession] Searching for token:', candidate.token);
 
-    const q = query(
-      collection(db, 'ai_interviews'),
-      where('token', '==', candidate.token)
-    );
-    const snap = await getDocs(q);
+      const q = query(
+        collection(db, 'ai_interviews'),
+        where('token', '==', candidate.token)
+      );
+      const snap = await getDocs(q);
 
-    console.log('[EndSession] Docs found:', snap.size);
+      console.log('[EndSession] Docs found:', snap.size);
 
-    if (!snap.empty) {
-      const interviewDoc = snap.docs[0];
-      const data = interviewDoc.data();
-      console.log('[EndSession] Doc data:', data);
-      const candidateId = data.candidateId;
+      if (!snap.empty) {
+        const interviewDoc = snap.docs[0];
+        const data = interviewDoc.data();
+        console.log('[EndSession] Doc data:', data);
+        const candidateId = data.candidateId;
 
-      await updateDoc(interviewDoc.ref, {
-        status:        'expired',
-        expiredReason: 'candidate_ended',
-        expiredAt:     Timestamp.now(),
-      });
-      console.log('[EndSession] ✅ ai_interviews updated');
-
-      if (candidateId) {
-        await updateDoc(doc(db, 'candidates', candidateId), {
-          l1Status:          'Expired',
-          l1AIStatus:        'expired',
-          l1AIExpiredAt:     Timestamp.now(),
-          l1AIExpiredReason: 'candidate_ended',
+        await updateDoc(interviewDoc.ref, {
+          status:        'expired',
+          expiredReason: 'candidate_ended',
+          expiredAt:     Timestamp.now(),
         });
-        console.log('[EndSession] ✅ candidates updated:', candidateId);
-      } else {
-        console.error('[EndSession] ❌ No candidateId in doc!');
-      }
-    } else {
-      console.error('[EndSession] ❌ No doc found for token:', candidate.token);
-      // Token not found — try API as absolute fallback
-      const payload = JSON.stringify({ token: candidate.token, reason: 'candidate_ended' });
-      navigator.sendBeacon('/api/interview/expire', new Blob([payload], { type: 'application/json' }));
-    }
-  } catch (err) {
-    console.error('[EndSession] ❌ Firestore write error:', err);
-    // API fallback
-    const payload = JSON.stringify({ token: candidate.token, reason: 'candidate_ended' });
-    try { navigator.sendBeacon('/api/interview/expire', new Blob([payload], { type: 'application/json' })); } catch (_) {}
-  }
+        console.log('[EndSession] ✅ ai_interviews updated');
 
-  setExpiredReason('candidate_ended');
-  setSessionExpired(true);
-};
-  // ── FIX 2: Complete rewrite of startSpeechRecognition ───────────────────────
-  // OLD: Created one instance, no restart on stop/error → Q2-Q5 got nothing
-  //      because webkitSpeechRecognition auto-stops after ~7s silence.
-  // NEW: Auto-restart loop via onend + onerror. Uses recQIdxRef (not closure
-  //      value of currentQIdx) so all speech goes to the correct question slot.
+        if (candidateId) {
+          await updateDoc(doc(db, 'candidates', candidateId), {
+            l1Status:          'Expired',
+            l1AIStatus:        'expired',
+            l1AIExpiredAt:     Timestamp.now(),
+            l1AIExpiredReason: 'candidate_ended',
+          });
+          console.log('[EndSession] ✅ candidates updated:', candidateId);
+        } else {
+          console.error('[EndSession] ❌ No candidateId in doc!');
+        }
+      } else {
+        console.error('[EndSession] ❌ No doc found for token:', candidate.token);
+        const payload = JSON.stringify({ token: candidate.token, reason: 'candidate_ended' });
+        navigator.sendBeacon('/api/interview/expire', new Blob([payload], { type: 'application/json' }));
+      }
+    } catch (err) {
+      console.error('[EndSession] ❌ Firestore write error:', err);
+      const payload = JSON.stringify({ token: candidate.token, reason: 'candidate_ended' });
+      try { navigator.sendBeacon('/api/interview/expire', new Blob([payload], { type: 'application/json' })); } catch (_) {}
+    }
+
+    setExpiredReason('candidate_ended');
+    setSessionExpired(true);
+  };
+
+  // ── Speech recognition (auto-restart loop) ──────────────────────────────────
   const startSpeechRecognition = (qIdx: number) => {
-    // Stop any existing session cleanly first
     recActiveRef.current = false;
     try { recognitionRef.current?.stop(); } catch (_) {}
     recognitionRef.current = null;
@@ -270,7 +261,6 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
       return;
     }
 
-    // Ensure slot exists
     if (speechTranscriptRef.current[qIdx] === undefined) {
       speechTranscriptRef.current[qIdx] = '';
     }
@@ -294,10 +284,8 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
           if (e.results[i].isFinal) {
             speechTranscriptRef.current[idx] =
               (speechTranscriptRef.current[idx] || '') + word + ' ';
-            // Clear interim for this slot once we have a final result
             interimTranscriptRef.current[idx] = '';
           } else {
-            // Keep latest interim — will be flushed on stop
             interimTranscriptRef.current[idx] = word;
           }
         }
@@ -305,7 +293,6 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
 
       rec.onerror = (e: any) => {
         console.warn('[Speech] Error:', e.error);
-        // no-speech / network are transient — restart after short delay
         if (recActiveRef.current && (
           e.error === 'no-speech' ||
           e.error === 'network'   ||
@@ -315,8 +302,6 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
         }
       };
 
-      // onend fires when browser auto-stops (silence timeout, etc.)
-      // Restart immediately so we never miss speech between natural pauses
       rec.onend = () => {
         if (recActiveRef.current) {
           setTimeout(createAndStart, 150);
@@ -336,23 +321,16 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
     createAndStart();
   };
 
-  // ── FIX 3: Complete rewrite of stopSpeechRecognition ────────────────────────
-  // OLD: Immediately stopped recognition — last onresult hadn't fired yet,
-  //      so the last sentence of every answer was lost.
-  // NEW: Sets recActiveRef=false FIRST (stops restart loop), then stops.
-  //      The 600ms delay in stopRecording (FIX 4) ensures the final
-  //      onresult has already fired before this runs.
   const stopSpeechRecognition = () => {
     recActiveRef.current = false; // kill restart loop before calling stop()
-      // Flush any pending interim transcript before stopping
-  Object.entries(interimTranscriptRef.current).forEach(([k, v]) => {
-    const idx = Number(k);
-    if (v && v.trim()) {
-      speechTranscriptRef.current[idx] =
-        (speechTranscriptRef.current[idx] || '') + v.trim() + ' ';
-    }
-  });
-  interimTranscriptRef.current = {};
+    Object.entries(interimTranscriptRef.current).forEach(([k, v]) => {
+      const idx = Number(k);
+      if (v && v.trim()) {
+        speechTranscriptRef.current[idx] =
+          (speechTranscriptRef.current[idx] || '') + v.trim() + ' ';
+      }
+    });
+    interimTranscriptRef.current = {};
     try { recognitionRef.current?.stop(); } catch (_) {}
     recognitionRef.current = null;
     console.log(
@@ -376,7 +354,7 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
   const [codeLanguage, setCodeLanguage] = useState(() =>
     detectLanguage(candidate.jobRole)
   );
-  
+
   const codeLanguagesRef = useRef<Record<number, string>>({});
   const { startCapture, stopCapture } = useMediaPipeAnalysis();
   const mediaPipeResultRef  = useRef<any>(null);
@@ -402,6 +380,10 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
   const cameraIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recTimerRef       = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasInteractionRef = useRef(false);
+
+  // NEW: live camera frames captured while recording
+  const liveFramesRef = useRef<string[]>([]);
+  const frameTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     if (isExpired && (stage === 'landing' || stage === 'mic_camera')) {}
@@ -452,41 +434,41 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
     const expireSession = async (reason: string) => {
       if (sessionLockRef.current) return;
       sessionLockRef.current = true;
-    
-      // Stop recorder and get last blob
-      let lastBlob: Blob | null = null;
+
+      // Stop recorder (single recorder, so just stop it)
       try {
         const recorder = recorderRef.current;
         if (recorder && recorder.state !== 'inactive') {
-          lastBlob = await new Promise<Blob>((resolve) => {
-            recorder.onstop = () => resolve(new Blob(chunksRef.current, { type: 'video/webm' }));
+          await new Promise<void>((resolve) => {
+            recorder.onstop = () => resolve();
             recorder.stop();
           });
         }
       } catch (_) {}
+      stopFrameCapture();
       streamRef.current?.getTracks().forEach(t => t.stop());
-    
+
       // ── Write directly to Firestore ───────────────────────────────────
       try {
         const { db } = await import('@/lib/firebase');
         const { doc, updateDoc, collection, query, where, getDocs, Timestamp } = await import('firebase/firestore');
-    
+
         const q = query(
           collection(db, 'ai_interviews'),
           where('token', '==', candidate.token)
         );
         const snap = await getDocs(q);
-    
+
         if (!snap.empty) {
           const interviewDoc = snap.docs[0];
           const candidateId = interviewDoc.data().candidateId;
-    
+
           await updateDoc(interviewDoc.ref, {
             status:        'expired',
             expiredReason: reason,
             expiredAt:     Timestamp.now(),
           });
-    
+
           if (candidateId) {
             await updateDoc(doc(db, 'candidates', candidateId), {
               l1Status:          'Expired',
@@ -495,13 +477,12 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
               l1AIExpiredReason: reason,
             });
           }
-    
+
           console.log('[expireSession] ✅ Firestore updated:', reason);
         }
       } catch (err) {
         console.error('[expireSession] Direct write failed, trying API:', err);
-        
-        // Fallback to API
+
         const expirePayload = JSON.stringify({ token: candidate.token, reason });
         try {
           const blob = new Blob([expirePayload], { type: 'application/json' });
@@ -516,7 +497,7 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
           });
         } catch (_) {}
       }
-    
+
       setExpiredReason(reason);
       setSessionExpired(true);
     };
@@ -532,38 +513,36 @@ export default function InterviewClient({ candidate }: InterviewClientProps) {
       if (blurTimerRef.current) { clearTimeout(blurTimerRef.current); blurTimerRef.current = null; }
       setWindowHiddenWarning(false);
     };
-    
-const onUnload = (e: BeforeUnloadEvent) => {
-  if (sessionLockRef.current || _sessionEnded) return;
- 
-  const payload = JSON.stringify({ token: candidate.token, reason: 'closed' });
- 
-  // Method 1: sendBeacon (most reliable for page close)
-  try {
-    navigator.sendBeacon(
-      '/api/interview/expire',
-      new Blob([payload], { type: 'application/json' })
-    );
-  } catch (_) {}
- 
-  // Method 2: fetch with keepalive as backup
-  try {
-    fetch('/api/interview/expire', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: payload,
-      keepalive: true,  // ← this survives page unload
-    });
-  } catch (_) {}
-};
- 
+
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (sessionLockRef.current || _sessionEnded) return;
+
+      const payload = JSON.stringify({ token: candidate.token, reason: 'closed' });
+
+      try {
+        navigator.sendBeacon(
+          '/api/interview/expire',
+          new Blob([payload], { type: 'application/json' })
+        );
+      } catch (_) {}
+
+      try {
+        fetch('/api/interview/expire', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true,
+        });
+      } catch (_) {}
+    };
+
     const blockContext = (e: MouseEvent) => { if (stage === 'interview') e.preventDefault(); };
 
     document.addEventListener('visibilitychange', onHide);
-  const blurArmTimer = setTimeout(() => {
-  window.addEventListener('blur', onWindowBlur);
-  window.addEventListener('focus', onWindowFocus);
-}, 2000);
+    const blurArmTimer = setTimeout(() => {
+      window.addEventListener('blur', onWindowBlur);
+      window.addEventListener('focus', onWindowFocus);
+    }, 2000);
     window.addEventListener('beforeunload', onUnload);
     document.addEventListener('contextmenu', blockContext);
 
@@ -573,6 +552,7 @@ const onUnload = (e: BeforeUnloadEvent) => {
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onUnload);
       document.removeEventListener('contextmenu', blockContext);
+      clearTimeout(blurArmTimer);
       if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
     };
   }, [stage, candidate.token]);
@@ -638,6 +618,61 @@ const onUnload = (e: BeforeUnloadEvent) => {
     setTimerActive(false);
   };
 
+  // ── Live frame capture (frames come straight from the camera <video>) ───────
+  const captureLiveFrame = () => {
+    const v = videoRef.current;
+    if (!v || v.readyState < 2 || !v.videoWidth) return;
+    const w = Math.min(480, v.videoWidth);
+    const h = Math.round((v.videoHeight * w) / v.videoWidth);
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(v, 0, 0, w, h);
+    const b64 = c.toDataURL('image/jpeg', 0.6).split(',')[1];
+    if (b64 && b64.length > 500) liveFramesRef.current.push(b64);
+  };
+
+  const startFrameCapture = () => {
+    if (frameTimerRef.current) clearInterval(frameTimerRef.current);
+    captureLiveFrame();
+    frameTimerRef.current = setInterval(captureLiveFrame, 5000);
+  };
+
+  const stopFrameCapture = () => {
+    if (frameTimerRef.current) clearInterval(frameTimerRef.current);
+    frameTimerRef.current = null;
+  };
+
+  const pickEvenly = <T,>(arr: T[], n: number): T[] => {
+    if (arr.length <= n) return arr;
+    return Array.from({ length: n }, (_, i) => arr[Math.floor(((i + 0.5) / n) * arr.length)]);
+  };
+
+  // ── Single-recorder helpers ─────────────────────────────────────────────────
+  // Flush buffered data, then pause. The recorder stays alive between questions.
+  const pauseRecorder = async () => {
+    const r = recorderRef.current;
+    if (!r || r.state !== 'recording') return;
+    await new Promise<void>(resolve => {
+      const t = setTimeout(resolve, 500);
+      r.addEventListener('dataavailable', () => { clearTimeout(t); resolve(); }, { once: true });
+      try { r.requestData(); } catch { clearTimeout(t); resolve(); }
+    });
+    try { r.pause(); } catch (_) {}
+  };
+
+  // Stop the recorder for good and return the complete, single-header file.
+  const finalizeRecording = (): Promise<Blob> =>
+    new Promise(resolve => {
+      const r = recorderRef.current;
+      const build = () => resolve(new Blob(chunksRef.current, { type: 'video/webm' }));
+      if (!r || r.state === 'inactive') { build(); return; }
+      r.onstop = build;
+      try { r.stop(); } catch { build(); }
+    });
+
+  // Time ran out: pause the single recorder (do NOT stop it, do NOT reset chunks)
   const autoStopOnTimeout = async () => {
     if (countdownRef.current) { clearInterval(countdownRef.current); countdownRef.current = null; }
     setTimerActive(false);
@@ -645,31 +680,22 @@ const onUnload = (e: BeforeUnloadEvent) => {
     const allQs  = questionsRef.current;
     const isLast = qIdx === allQs.length - 1;
     clearInterval(recTimerRef.current!);
+    stopFrameCapture();
     setIsRecording(false);
     const elapsed = Math.round((Date.now() - questionStartTimeRef.current) / 1000);
     setTimings(prev => [...prev, elapsed]);
 
-    // FIX: wait 600ms before stopping speech so last onresult can fire
+    // wait 600ms so the last speech result can fire
     await new Promise(r => setTimeout(r, 600));
     stopSpeechRecognition();
+    await pauseRecorder();
 
-    const recorder = recorderRef.current;
-    let blob: Blob;
-    if (!recorder || recorder.state === 'inactive') {
-      blob = new Blob(chunksRef.current, { type: 'video/webm' });
-    } else {
-      blob = await new Promise<Blob>((resolve) => {
-        recorder.onstop = () => resolve(new Blob(chunksRef.current, { type: 'video/webm' }));
-        recorder.stop();
-      });
-    }
-    setQuestions(prev => prev.map((q, i) => i === qIdx ? { ...q, recorded: true, blob } : q));
+    setQuestions(prev => prev.map((q, i) => i === qIdx ? { ...q, recorded: true } : q));
     if (!isLast) {
+      recQIdxRef.current = qIdx + 1;
       setCurrentQIdx(qIdx + 1);
       setRecordingSeconds(0);
       setQuestionRevealed(false);
-      chunksRef.current   = [];
-      recorderRef.current = null;
     }
   };
 
@@ -777,14 +803,14 @@ const onUnload = (e: BeforeUnloadEvent) => {
     setIsLoadingQ(true);
     stopMicMonitor();
     stopCameraCheck();
-  
+
     await fetch('/api/interview/start', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: candidate.token }),
     });
-  
+
     let qs: Question[];
-  
+
     // ── MANUAL MODE: use project questions directly ──────────────────────────
     if (
       candidate.interviewMode === 'manual' &&
@@ -797,8 +823,8 @@ const onUnload = (e: BeforeUnloadEvent) => {
         recorded: false,
         blob: null,
         timerSeconds: q.timerMinutes ? q.timerMinutes * 60 : undefined,
-        type:      q.type,                    // ← ADD
-        languages: q.languages,   
+        type:      q.type,
+        languages: q.languages,
       }));
     } else {
       // ── AI MODE: fetch generated questions ─────────────────────────────────
@@ -817,12 +843,12 @@ const onUnload = (e: BeforeUnloadEvent) => {
         id: i, text, recorded: false, blob: null,
       }));
     }
-  
+
     // Pre-initialise all transcript slots
     const slots: Record<number, string> = {};
     qs.forEach((_, i) => { slots[i] = ''; });
     speechTranscriptRef.current = slots;
-  
+
     setQuestions(qs);
     setCurrentQIdx(0);
     setIsLoadingQ(false);
@@ -835,150 +861,130 @@ const onUnload = (e: BeforeUnloadEvent) => {
   const startRecording = () => {
     setQuestionRevealed(true);
     questionStartTimeRef.current = Date.now();
-  
-    // Single declaration — used for both language pre-select and countdown
+
     const currentQ = questionsRef.current[currentQIdxRef.current];
-  
+
     // ── Pre-select language for coding questions ──────────────────────────────
     if (currentQ?.type === 'coding' && currentQ?.languages?.length) {
       const langMap: Record<string, string> = { /* unchanged */ };
       const mapped = langMap[currentQ.languages[0]] || currentQ.languages[0].toLowerCase();
       setCodeLanguage(mapped);
-      codeLanguagesRef.current[currentQIdxRef.current] = mapped;   // NEW
+      codeLanguagesRef.current[currentQIdxRef.current] = mapped;
     } else {
-      codeLanguagesRef.current[currentQIdxRef.current] = codeLanguage; // NEW
+      codeLanguagesRef.current[currentQIdxRef.current] = codeLanguage;
     }
     if (!streamRef.current) return;
     if (videoRef.current && !videoRef.current.srcObject) {
       videoRef.current.srcObject = streamRef.current;
       videoRef.current.play().catch(() => {});
     }
-    chunksRef.current = [];
-    const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-      ? 'video/webm;codecs=vp9,opus'
-      : 'video/webm';
-    const recorder = new MediaRecorder(streamRef.current, {
-      mimeType,
-      videoBitsPerSecond: 500_000,
-      audioBitsPerSecond: 64_000,
-    });
-    recorder.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
-    recorder.start(500);
-    recorderRef.current = recorder;
+
+    // ── ONE recorder for the whole interview ──────────────────────────────────
+    let recorder = recorderRef.current;
+    if (!recorder || recorder.state === 'inactive') {
+      // first question: create it (and reset buffers)
+      chunksRef.current = [];
+      liveFramesRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+        ? 'video/webm;codecs=vp9,opus'
+        : 'video/webm';
+      recorder = new MediaRecorder(streamRef.current, {
+        mimeType,
+        videoBitsPerSecond: 500_000,
+        audioBitsPerSecond: 64_000,
+      });
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
+      recorder.start(500);
+      recorderRef.current = recorder;
+    } else if (recorder.state === 'paused') {
+      // later questions: just continue the same file
+      recorder.resume();
+    }
+
     setIsRecording(true);
     setRecordingSeconds(0);
     recTimerRef.current = setInterval(() => setRecordingSeconds(prev => prev + 1), 1000);
+    startFrameCapture();
     startCountdown(currentQ?.text || '', currentQ?.timerSeconds);
     startSpeechRecognition(currentQIdxRef.current);
   };
 
-  // ── FIX 4: stopRecording waits 600ms before stopping speech ─────────────────
-  // OLD: stopSpeechRecognition() called immediately → last onresult hadn't
-  //      fired yet → last sentence of every answer was cut off.
-  // NEW: 600ms grace period so Speech API can flush its final result first.
-  const stopRecording = (): Promise<Blob> => {
+  // Stops the current QUESTION (not the file): pause, keep chunks, keep recorder.
+  const stopRecording = async (): Promise<void> => {
     const elapsed = Math.round((Date.now() - questionStartTimeRef.current) / 1000);
     setTimings(prev => [...prev, elapsed]);
 
-    return new Promise((resolve) => {
-      clearInterval(recTimerRef.current!);
-      setIsRecording(false);
-      stopCountdown();
+    clearInterval(recTimerRef.current!);
+    setIsRecording(false);
+    stopCountdown();
+    stopFrameCapture();
 
-      // Wait for Speech API to fire its final onresult before stopping it
-      setTimeout(() => {
-        stopSpeechRecognition();
-
-        const recorder = recorderRef.current;
-        if (!recorder || recorder.state === 'inactive') {
-          resolve(new Blob(chunksRef.current, { type: 'video/webm' }));
-          return;
-        }
-        recorder.requestData();
-        setTimeout(() => {
-          recorder.onstop = () => resolve(new Blob(chunksRef.current, { type: 'video/webm' }));
-          recorder.stop();
-        }, 300);
-      }, 600);
-    });
+    // Let the Speech API fire its final onresult before stopping it
+    await new Promise(r => setTimeout(r, 600));
+    stopSpeechRecognition();
+    await pauseRecorder();
   };
 
   const handleStopAndNext = async () => {
     const idx = currentQIdxRef.current; // capture BEFORE any state changes
-    const blob = await stopRecording();  // this already waits 600ms + stops speech
-    
+    await stopRecording();
+
     questionsRef.current = questionsRef.current.map((q, i) =>
-      i === idx ? { ...q, recorded: true, blob } : q
+      i === idx ? { ...q, recorded: true } : q
     );
     setQuestions(questionsRef.current);
-    
-    // Only advance AFTER stopRecording fully resolves (speech already stopped inside it)
+
     if (idx < questionsRef.current.length - 1) {
-      recQIdxRef.current = idx + 1; // update ref explicitly
+      recQIdxRef.current = idx + 1;
       setCurrentQIdx(idx + 1);
     }
   };
 
   const handleStopLastAndShowSubmit = async () => {
-    const blob = await stopRecording();
-    const idx  = currentQIdxRef.current;
-    setQuestions(prev => prev.map((q, i) => i === idx ? { ...q, recorded: true, blob } : q));
+    const idx = currentQIdxRef.current;
+    await stopRecording();
+    setQuestions(prev => prev.map((q, i) => i === idx ? { ...q, recorded: true } : q));
   };
 
-  // ── FIX 5: handleSubmit uses correct transcript collection ───────────────────
-  // OLD: questions.map((_, i) => speechTranscriptRef.current[i]?.trim() || '')
-  //      Used state snapshot `questions` which might not match questionsRef.
-  //      Also used optional-chain on array which silently returned undefined.
-  // NEW: Uses questionsRef.current length + Record object access.
-// REPLACE WITH:
-const handleSubmit = async (currentQuestions: Question[]) => {
-  // ── stopRecording FIRST so MediaPipe captures the full session ──────
-  let lastBlob: Blob | null = null;
-  if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-    lastBlob = await stopRecording();
-  }
-  const allQs = questionsRef.current.map((q, i) => {
-    if (i === currentQIdxRef.current && lastBlob && !q.recorded)
-      return { ...q, recorded: true, blob: lastBlob };
-    return q;
-  });
-  setQuestions(allQs);
+  const handleSubmit = async (_currentQuestions: Question[]) => {
+    // Finish the single recording first so MediaPipe captures the full session
+    const mergedBlob = await finalizeRecording();
+    const allQs = questionsRef.current.map(q => ({ ...q, recorded: true }));
+    setQuestions(allQs);
 
-  // ── stopCapture AFTER stopRecording so scores are finalized ─────────
-  const mediaPipeResult = stopCapture();
-  mediaPipeResultRef.current = mediaPipeResult ?? {
-    eyeContactScore:   -1,
-    bodyLanguageScore: -1,
-    faceVisiblePct:    -1,
-    suspicionFlags:    [],
-    gazeBreakdown:     { center: 0, down: 0, side: 0, absent: 0 },
-  };
+    // stopCapture AFTER the recording is finalized so scores are complete
+    const mediaPipeResult = stopCapture();
+    mediaPipeResultRef.current = mediaPipeResult ?? {
+      eyeContactScore:   -1,
+      bodyLanguageScore: -1,
+      faceVisiblePct:    -1,
+      suspicionFlags:    [],
+      gazeBreakdown:     { center: 0, down: 0, side: 0, absent: 0 },
+    };
 
-  setIsSubmitting(true);
-  sessionLockRef.current = true;
-  stopAllMedia();
-    setSubmitStep('Uploading your interview recording...');
+    setIsSubmitting(true);
+    sessionLockRef.current = true;
+    stopFrameCapture();
+    stopAllMedia();
 
-    const validBlobs = allQs
-      .map((q, i) => ({ blob: q.blob, i }))
-      .filter(x => x.blob !== null)
-      .sort((a, b) => a.i - b.i)
-      .map(x => x.blob as Blob);
-
-    const mergedBlob = new Blob(validBlobs, { type: 'video/webm' });
-
+    // ── Frames: prefer live camera frames, fall back to decoding the blob ─────
     setSubmitStep('Analyzing your video...');
-    let videoFrames: string[] = [];
-    try {
-      videoFrames = await extractFramesFromBlob(mergedBlob, 8);
-      console.log(`[Submit] Extracted ${videoFrames.length} frames`);
-    } catch (err) {
-      console.warn('[Submit] Frame extraction failed (non-fatal):', err);
+    let videoFrames: string[] = pickEvenly(liveFramesRef.current, 8);
+    console.log(`[Submit] Live frames captured: ${liveFramesRef.current.length}, using ${videoFrames.length}`);
+
+    if (videoFrames.length < 4) {
+      try {
+        const extracted = await extractFramesFromBlob(mergedBlob, 8);
+        console.log(`[Submit] Blob extraction returned ${extracted.length} frames`);
+        if (extracted.length > videoFrames.length) videoFrames = extracted;
+      } catch (err) {
+        console.warn('[Submit] Frame extraction failed (non-fatal):', err);
+      }
     }
-    setSubmitStep('Uploading your interview recording...');
+
+    // ── Upload to Backblaze B2 + save to Firestore ─────────────────────────────
     let singleVideoUrl = '';
     try {
-      // Step A: get signature (tiny request, no video)
       setSubmitStep('Preparing secure upload...');
       const sigRes = await fetch('/api/interview/sign-upload', {
         method: 'POST',
@@ -990,29 +996,19 @@ const handleSubmit = async (currentQuestions: Question[]) => {
           candidateEmail: candidate.candidateEmail,
         }),
       });
+      if (!sigRes.ok) throw new Error(`sign-upload failed: ${sigRes.status}`);
       const sigData = await sigRes.json();
-    
-      // Step B: upload video directly to Cloudinary (bypasses Vercel)
+
       setSubmitStep('Uploading your interview recording...');
-      const cloudForm = new FormData();
-      cloudForm.append('file',       mergedBlob, 'full-interview.webm');
-      cloudForm.append('signature',  sigData.signature);
-      cloudForm.append('timestamp',  String(sigData.timestamp));
-      cloudForm.append('folder',     sigData.folder);
-      cloudForm.append('public_id',  sigData.public_id);
-      cloudForm.append('api_key',    sigData.api_key);
-      cloudForm.append('overwrite',  'false');
-      cloudForm.append('tags',       `interview,candidate_${candidate.candidateId},token_${candidate.token}`);
-    
-      const cloudRes = await fetch(
-        `https://api.cloudinary.com/v1_1/${sigData.cloud_name}/video/upload`,
-        { method: 'POST', body: cloudForm }
-      );
-      const cloudData = await cloudRes.json();
-      singleVideoUrl = cloudData.secure_url || '';
-      console.log('[Submit] Cloudinary direct upload success:', singleVideoUrl);
-    
-      // Step C: save URL + transcripts to Firestore via API (tiny JSON)
+      const putRes = await fetch(sigData.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/webm' },
+        body: mergedBlob,
+      });
+      if (!putRes.ok) throw new Error(`B2 upload failed: ${putRes.status}`);
+      singleVideoUrl = sigData.publicUrl || '';
+      console.log('[Submit] B2 direct upload success:', singleVideoUrl, `(${(mergedBlob.size / 1048576).toFixed(1)} MB)`);
+
       setSubmitStep('Saving your responses...');
       const saveRes = await fetch('/api/interview/complete', {
         method: 'POST',
@@ -1023,12 +1019,12 @@ const handleSubmit = async (currentQuestions: Question[]) => {
           candidateId:    candidate.candidateId,
           candidateName:  candidate.candidateName,
           candidateEmail: candidate.candidateEmail,
-          transcripts:    speechTranscriptRef.current,  // ← speech goes here
+          transcripts:    speechTranscriptRef.current,
           isMerged:       true,
         }),
       });
+      if (!saveRes.ok) console.error('[Submit] complete failed:', saveRes.status);
       console.log('[Submit] Transcripts sent:', speechTranscriptRef.current);
-    
     } catch (err) {
       console.error('[Submit] Upload failed:', err);
     }
@@ -1036,35 +1032,40 @@ const handleSubmit = async (currentQuestions: Question[]) => {
     const uploadedUrls = allQs.map(() => singleVideoUrl);
     setUploadedVideoUrls(uploadedUrls);
 
-    // FIX 5: Collect transcripts from the Record object using questionsRef length
     const finalTranscripts = allQs.map((_, i) =>
       (speechTranscriptRef.current[i] || '').trim()
     );
-
     console.log('[Submit] Final transcripts:',
       finalTranscripts.map((t, i) => `Q${i + 1}: "${t.substring(0, 80)}"`)
     );
+
     const codeAnswerForScoring = allQs
-  .map((q, i) =>
-    codeAnswers[i]?.trim()
-      ? `Q${i + 1} (${q.text})\n${codeAnswers[i].trim()}`
-      : ''
-  )
-  .filter(Boolean)
-  .join('\n\n');
+      .map((q, i) =>
+        codeAnswers[i]?.trim()
+          ? `Q${i + 1} (${q.text})\n${codeAnswers[i].trim()}`
+          : ''
+      )
+      .filter(Boolean)
+      .join('\n\n');
+
+    // Only send camera scores that were actually measured
+    const mp = mediaPipeResultRef.current;
+    const gb = mp.gazeBreakdown ?? { center: 0, down: 0, side: 0, absent: 0 };
+    const mpValid = (gb.center + gb.down + gb.side + gb.absent) > 0 && mp.eyeContactScore >= 0;
 
     setSubmitStep('AI is evaluating your interview...');
     try {
       const codingSubmissions = allQs
-  .map((q, i) => ({
-    index: i,
-    question: q.text,
-    code: (codeAnswers[i] || '').trim(),
-    language: codeLanguagesRef.current[i] || codeLanguage,
-    isCoding: isCodingQuestion(q.text, q.type),
-  }))
-  .filter(s => s.isCoding || s.code.length > 0)
-  .map(({ isCoding, ...rest }) => rest);
+        .map((q, i) => ({
+          index: i,
+          question: q.text,
+          code: (codeAnswers[i] || '').trim(),
+          language: codeLanguagesRef.current[i] || codeLanguage,
+          isCoding: isCodingQuestion(q.text, q.type),
+        }))
+        .filter(s => s.isCoding || s.code.length > 0)
+        .map(({ isCoding, ...rest }) => rest);
+
       const scoreRes = await fetch('/api/interview/score', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1072,24 +1073,24 @@ const handleSubmit = async (currentQuestions: Question[]) => {
           token:             candidate.token,
           candidateId:       candidate.candidateId,
           questions:         allQs.map(q => q.text),
-  questionTypes:     allQs.map(q =>
-    q.type === 'coding' || q.type === 'theory' ? q.type
-    : (isCodingQuestion(q.text, q.type) ? 'coding' : 'theory')
-  ),
+          questionTypes:     allQs.map(q =>
+            q.type === 'coding' || q.type === 'theory' ? q.type
+            : (isCodingQuestion(q.text, q.type) ? 'coding' : 'theory')
+          ),
           jobRole:           candidate.jobRole,
           videoUrls:         uploadedUrls,
           transcripts:       finalTranscripts,
-          codeAnswer: codeAnswerForScoring,
-          codeAnswers: allQs.map((_, i) => codeAnswers[i] || ''),
+          codeAnswer:        codeAnswerForScoring,
+          codeAnswers:       allQs.map((_, i) => codeAnswers[i] || ''),
           codeLanguage,
           codingSubmissions,
           timings,
           videoFrames,
-          eyeContactScore:   mediaPipeResultRef.current.eyeContactScore,
-          bodyLanguageScore: mediaPipeResultRef.current.bodyLanguageScore,
-          faceVisiblePct:    mediaPipeResultRef.current.faceVisiblePct,
-          suspicionFlags:    mediaPipeResultRef.current.suspicionFlags ?? [],
-          gazeBreakdown:     mediaPipeResultRef.current.gazeBreakdown ?? { center: 0, down: 0, side: 0, absent: 0 },
+          eyeContactScore:   mpValid ? mp.eyeContactScore   : -1,
+          bodyLanguageScore: mpValid ? mp.bodyLanguageScore : -1,
+          faceVisiblePct:    mpValid ? mp.faceVisiblePct    : -1,
+          suspicionFlags:    mp.suspicionFlags ?? [],
+          gazeBreakdown:     gb,
         }),
       });
       const scoreData = await scoreRes.json();
@@ -1105,6 +1106,7 @@ const handleSubmit = async (currentQuestions: Question[]) => {
   const stopAllMedia = () => {
     stopMicMonitor();
     stopCameraCheck();
+    stopFrameCapture();
     clearInterval(recTimerRef.current!);
     streamRef.current?.getTracks().forEach(t => t.stop());
     streamRef.current = null;
@@ -1116,71 +1118,71 @@ const handleSubmit = async (currentQuestions: Question[]) => {
   const isLastQ = currentQIdx === questions.length - 1;
 
   // ── Session expired ──────────────────────────────────────────────────────────
-// ── Session expired ──────────────────────────────────────────────────────────
-if (sessionExpired) {
-  const isEndedByCandidate = expiredReason === 'candidate_ended';
-  const isTabSwitch = expiredReason === 'tab_switch';
-  const isAppSwitch = expiredReason === 'app_switch';
+  if (sessionExpired) {
+    const isEndedByCandidate = expiredReason === 'candidate_ended';
+    const isTabSwitch = expiredReason === 'tab_switch';
+    const isAppSwitch = expiredReason === 'app_switch';
 
-  const config = isEndedByCandidate
-    ? {
-        icon: '🚪',
-        title: 'Interview Session Ended',
-        body: 'You ended this interview session early. This link can no longer be used.',
-        sub: `Any answers you recorded have been saved. Please contact ${candidate.interviewerName} if you'd like to reschedule.`,
-        accentColor: 'linear-gradient(90deg, #F59E0B, #EF4444)',
-        iconBg: 'linear-gradient(135deg, #FEF3C7, #FEE2E2)',
-        iconBorder: '#FCD34D',
-      }
-    : isTabSwitch || isAppSwitch
-    ? {
-        icon: '🔒',
-        title: 'Session Terminated',
-        body: isAppSwitch
-          ? 'Your session ended because you switched to another application.'
-          : 'Your session ended because you switched browser tabs.',
-        sub: 'For security, this link can no longer be used. Please contact HR to reschedule.',
-        accentColor: 'linear-gradient(90deg, #EF4444, #DC2626)',
-        iconBg: 'linear-gradient(135deg, #FEE2E2, #FECACA)',
-        iconBorder: '#FCA5A5',
-      }
-    : {
-        icon: '⏰',
-        title: 'Interview Link Expired',
-        body: 'This interview link is no longer valid.',
-        sub: 'Please contact HR to request a new link.',
-        accentColor: 'linear-gradient(90deg, #EF4444, #F97316)',
-        iconBg: 'linear-gradient(135deg, #FEE2E2, #FECACA)',
-        iconBorder: '#FCA5A5',
-      };
+    const config = isEndedByCandidate
+      ? {
+          icon: '🚪',
+          title: 'Interview Session Ended',
+          body: 'You ended this interview session early. This link can no longer be used.',
+          sub: `Any answers you recorded have been saved. Please contact ${candidate.interviewerName} if you'd like to reschedule.`,
+          accentColor: 'linear-gradient(90deg, #F59E0B, #EF4444)',
+          iconBg: 'linear-gradient(135deg, #FEF3C7, #FEE2E2)',
+          iconBorder: '#FCD34D',
+        }
+      : isTabSwitch || isAppSwitch
+      ? {
+          icon: '🔒',
+          title: 'Session Terminated',
+          body: isAppSwitch
+            ? 'Your session ended because you switched to another application.'
+            : 'Your session ended because you switched browser tabs.',
+          sub: 'For security, this link can no longer be used. Please contact HR to reschedule.',
+          accentColor: 'linear-gradient(90deg, #EF4444, #DC2626)',
+          iconBg: 'linear-gradient(135deg, #FEE2E2, #FECACA)',
+          iconBorder: '#FCA5A5',
+        }
+      : {
+          icon: '⏰',
+          title: 'Interview Link Expired',
+          body: 'This interview link is no longer valid.',
+          sub: 'Please contact HR to request a new link.',
+          accentColor: 'linear-gradient(90deg, #EF4444, #F97316)',
+          iconBg: 'linear-gradient(135deg, #FEE2E2, #FECACA)',
+          iconBorder: '#FCA5A5',
+        };
 
-  return (
-    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#F8FAFC', padding: '2rem', textAlign: 'center' }}>
-      <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: '24px', padding: '52px 56px', maxWidth: '500px', width: '100%', boxShadow: '0 4px 24px rgba(0,0,0,0.07)', position: 'relative', overflow: 'hidden' }}>
-        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '4px', background: config.accentColor, borderRadius: '24px 24px 0 0' }} />
-        <div style={{ width: '80px', height: '80px', borderRadius: '50%', background: config.iconBg, border: `3px solid ${config.iconBorder}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px', margin: '0 auto 24px', boxShadow: '0 0 0 12px rgba(239,68,68,0.06)' }}>
-          {config.icon}
-        </div>
-        <h1 style={{ fontSize: '24px', fontWeight: 800, color: '#0F172A', marginBottom: '12px', letterSpacing: '-0.02em' }}>
-          {config.title}
-        </h1>
-        <p style={{ fontSize: '14px', color: '#64748B', lineHeight: 1.8, marginBottom: '12px' }}>
-          {config.body}
-        </p>
-        <p style={{ fontSize: '13px', color: '#94A3B8', marginBottom: '32px', lineHeight: 1.7 }}>
-          {config.sub}
-        </p>
-        <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '16px 20px', fontSize: '13px', color: '#64748B', lineHeight: 1.7 }}>
-          <strong style={{ display: 'block', color: '#374151', marginBottom: '4px' }}>📋 Interview details</strong>
-          Role: <strong style={{ color: '#0F172A' }}>{candidate.jobRole}</strong>
-          {isEndedByCandidate && questions.length > 0 && (
-            <><br />{questions.filter(q => q.recorded).length} of {questions.length} questions answered</>
-          )}
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: '#F8FAFC', padding: '2rem', textAlign: 'center' }}>
+        <div style={{ background: 'white', border: '1px solid #E2E8F0', borderRadius: '24px', padding: '52px 56px', maxWidth: '500px', width: '100%', boxShadow: '0 4px 24px rgba(0,0,0,0.07)', position: 'relative', overflow: 'hidden' }}>
+          <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '4px', background: config.accentColor, borderRadius: '24px 24px 0 0' }} />
+          <div style={{ width: '80px', height: '80px', borderRadius: '50%', background: config.iconBg, border: `3px solid ${config.iconBorder}`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px', margin: '0 auto 24px', boxShadow: '0 0 0 12px rgba(239,68,68,0.06)' }}>
+            {config.icon}
+          </div>
+          <h1 style={{ fontSize: '24px', fontWeight: 800, color: '#0F172A', marginBottom: '12px', letterSpacing: '-0.02em' }}>
+            {config.title}
+          </h1>
+          <p style={{ fontSize: '14px', color: '#64748B', lineHeight: 1.8, marginBottom: '12px' }}>
+            {config.body}
+          </p>
+          <p style={{ fontSize: '13px', color: '#94A3B8', marginBottom: '32px', lineHeight: 1.7 }}>
+            {config.sub}
+          </p>
+          <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '16px 20px', fontSize: '13px', color: '#64748B', lineHeight: 1.7 }}>
+            <strong style={{ display: 'block', color: '#374151', marginBottom: '4px' }}>📋 Interview details</strong>
+            Role: <strong style={{ color: '#0F172A' }}>{candidate.jobRole}</strong>
+            {isEndedByCandidate && questions.length > 0 && (
+              <><br />{questions.filter(q => q.recorded).length} of {questions.length} questions answered</>
+            )}
+          </div>
         </div>
       </div>
-    </div>
-  );
-}
+    );
+  }
+
   // ── Link expired ─────────────────────────────────────────────────────────────
   if (isExpired && stage !== 'interview' && stage !== 'completed') {
     return (
@@ -1281,28 +1283,28 @@ if (sessionExpired) {
           <span style={S.logoSub}>{candidate.jobRole}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-  {stage === 'interview' && isRecording && (
-    <div style={S.recBadge}><span style={S.recPulse} />REC {formatTime(recordingSeconds)}</div>
-  )}
-  {stage === 'interview' && (
-    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#F0FDF4', border: '1px solid #86EFAC', color: '#15803D', fontSize: '12px', fontWeight: 600, padding: '5px 14px', borderRadius: '8px' }}>
-      🛡 Secure Session
-    </div>
-  )}
-  {stage === 'interview' && (
-    <button
-      onClick={handleEndSession}
-      style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'white', border: '1px solid #FECACA', color: '#DC2626', fontSize: '12px', fontWeight: 700, padding: '5px 14px', borderRadius: '8px', cursor: 'pointer' }}
-    >
-      🗑 End Session
-    </button>
-  )}
-  {stage === 'completed' && (
-    <div style={{ ...S.stagePill, background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.25)', color: '#15803D' }}>
-      <span style={{ color: '#22C55E', fontSize: '8px' }}>●</span>Submitted
-    </div>
-  )}
-</div>
+          {stage === 'interview' && isRecording && (
+            <div style={S.recBadge}><span style={S.recPulse} />REC {formatTime(recordingSeconds)}</div>
+          )}
+          {stage === 'interview' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#F0FDF4', border: '1px solid #86EFAC', color: '#15803D', fontSize: '12px', fontWeight: 600, padding: '5px 14px', borderRadius: '8px' }}>
+              🛡 Secure Session
+            </div>
+          )}
+          {stage === 'interview' && (
+            <button
+              onClick={handleEndSession}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'white', border: '1px solid #FECACA', color: '#DC2626', fontSize: '12px', fontWeight: 700, padding: '5px 14px', borderRadius: '8px', cursor: 'pointer' }}
+            >
+              🗑 End Session
+            </button>
+          )}
+          {stage === 'completed' && (
+            <div style={{ ...S.stagePill, background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.25)', color: '#15803D' }}>
+              <span style={{ color: '#22C55E', fontSize: '8px' }}>●</span>Submitted
+            </div>
+          )}
+        </div>
       </header>
 
       <main style={S.main}>
@@ -1426,7 +1428,7 @@ if (sessionExpired) {
         {/* ── INTERVIEW ── */}
         {stage === 'interview' && questions.length > 0 && (
           <div style={{ position: 'relative', width: '100%', flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          {windowHiddenWarning && (
+            {windowHiddenWarning && (
               <div style={{ position: 'fixed', inset: 0, zIndex: 9999, background: 'rgba(0,0,0,0.88)', backdropFilter: 'blur(8px)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '32px' }}>
                 <div style={{ width: '80px', height: '80px', borderRadius: '50%', background: 'rgba(239,68,68,0.15)', border: '3px solid #EF4444', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '36px', marginBottom: '24px', animation: 'pulse 1s infinite' }}>⚠️</div>
                 <h2 style={{ color: 'white', fontSize: '26px', fontWeight: 800, marginBottom: '12px' }}>Return to Interview</h2>
@@ -1441,45 +1443,45 @@ if (sessionExpired) {
             )}
 
             <div style={S.interviewLayout}>
-            <div style={S.leftPanel}>
-  {/* ── Step tracker circles ── */}
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: '16px', borderBottom: '1px solid #F1F5F9' }}>
-    {questions.map((q, i) => {
-      const done   = q.recorded;
-      const active = i === currentQIdx;
-      return (
-        <div key={i} style={{ display: 'flex', alignItems: 'center' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
-            <div style={{
-              width: '34px', height: '34px', borderRadius: '50%',
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              fontSize: '12px', fontWeight: 700, flexShrink: 0,
-              background: done ? '#22C55E' : active ? '#6366F1' : 'white',
-              color: done || active ? 'white' : '#94A3B8',
-              border: `2px solid ${done ? '#22C55E' : active ? '#6366F1' : '#E2E8F0'}`,
-              boxShadow: active ? '0 0 0 4px rgba(99,102,241,0.15)' : 'none',
-              transition: 'all 0.3s ease',
-            }}>
-              {done ? '✓' : i + 1}
-            </div>
-            <span style={{
-              fontSize: '10px', fontWeight: 600,
-              color: done ? '#16A34A' : active ? '#4F46E5' : '#94A3B8',
-            }}>
-              Q{i + 1}
-            </span>
-          </div>
-          {i < questions.length - 1 && (
-            <div style={{
-              width: '40px', height: '2px', marginBottom: '16px', flexShrink: 0,
-              background: q.recorded ? '#22C55E' : '#E2E8F0',
-              transition: 'background 0.3s ease',
-            }} />
-          )}
-        </div>
-      );
-    })}
-  </div>
+              <div style={S.leftPanel}>
+                {/* ── Step tracker circles ── */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', paddingBottom: '16px', borderBottom: '1px solid #F1F5F9' }}>
+                  {questions.map((q, i) => {
+                    const done   = q.recorded;
+                    const active = i === currentQIdx;
+                    return (
+                      <div key={i} style={{ display: 'flex', alignItems: 'center' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+                          <div style={{
+                            width: '34px', height: '34px', borderRadius: '50%',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            fontSize: '12px', fontWeight: 700, flexShrink: 0,
+                            background: done ? '#22C55E' : active ? '#6366F1' : 'white',
+                            color: done || active ? 'white' : '#94A3B8',
+                            border: `2px solid ${done ? '#22C55E' : active ? '#6366F1' : '#E2E8F0'}`,
+                            boxShadow: active ? '0 0 0 4px rgba(99,102,241,0.15)' : 'none',
+                            transition: 'all 0.3s ease',
+                          }}>
+                            {done ? '✓' : i + 1}
+                          </div>
+                          <span style={{
+                            fontSize: '10px', fontWeight: 600,
+                            color: done ? '#16A34A' : active ? '#4F46E5' : '#94A3B8',
+                          }}>
+                            Q{i + 1}
+                          </span>
+                        </div>
+                        {i < questions.length - 1 && (
+                          <div style={{
+                            width: '40px', height: '2px', marginBottom: '16px', flexShrink: 0,
+                            background: q.recorded ? '#22C55E' : '#E2E8F0',
+                            transition: 'background 0.3s ease',
+                          }} />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
 
                 <div style={S.questionCard}>
                   <div style={S.qBadge}>Q{currentQIdx + 1}</div>
@@ -1513,12 +1515,10 @@ if (sessionExpired) {
                         {String(Math.floor(timeLeft / 60)).padStart(2, '0')}:{String(timeLeft % 60).padStart(2, '0')}
                       </span>
                       <span style={{ fontSize: '9px', fontWeight: 700, letterSpacing: '0.08em', marginTop: '3px', color: timeLeft <= 30 ? '#F43F5E' : timeLeft <= 60 ? '#F59E0B' : '#22C55E' }}>
-                      {isCodingQuestion(questions[currentQIdx]?.text || '', questions[currentQIdx]?.type) ? 'CODE TIME' : 'TIME LEFT'}
+                        {isCodingQuestion(questions[currentQIdx]?.text || '', questions[currentQIdx]?.type) ? 'CODE TIME' : 'TIME LEFT'}
                       </span>
                       <div style={{ width: '64px', height: '3px', background: '#E5E7EB', borderRadius: '999px', marginTop: '6px', overflow: 'hidden' }}>
-                        <div style={{ height: '100%', borderRadius: '999px', background: timeLeft <= 30 ? '#EF4444' : timeLeft <= 60 ? '#F59E0B' : '#22C55E',width: `${(timeLeft / getTimeLimit(questions[currentQIdx]?.text || '', questions[currentQIdx]?.timerSeconds)) * 100}%`
-
-, transition: 'width 1s linear' }} />
+                        <div style={{ height: '100%', borderRadius: '999px', background: timeLeft <= 30 ? '#EF4444' : timeLeft <= 60 ? '#F59E0B' : '#22C55E', width: `${(timeLeft / getTimeLimit(questions[currentQIdx]?.text || '', questions[currentQIdx]?.timerSeconds)) * 100}%`, transition: 'width 1s linear' }} />
                       </div>
                     </div>
                   )}
@@ -1532,24 +1532,24 @@ if (sessionExpired) {
                         <span style={{ fontSize: '12px', fontWeight: 700, color: '#94A3B8', letterSpacing: '0.06em' }}>CODE EDITOR</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                      <select
-  value={codeLanguage}
-  onChange={e => {
-    setCodeLanguage(e.target.value);
-    codeLanguagesRef.current[currentQIdx] = e.target.value;
-  }}
-  style={{
-    background: '#334155',
-    color: '#E2E8F0',
-    border: '1px solid #475569',
-    borderRadius: '6px',
-    padding: '4px 10px',
-    fontSize: '11px',
-    fontWeight: 600,
-    cursor: 'pointer',
-    outline: 'none',
-  }}
->
+                        <select
+                          value={codeLanguage}
+                          onChange={e => {
+                            setCodeLanguage(e.target.value);
+                            codeLanguagesRef.current[currentQIdx] = e.target.value;
+                          }}
+                          style={{
+                            background: '#334155',
+                            color: '#E2E8F0',
+                            border: '1px solid #475569',
+                            borderRadius: '6px',
+                            padding: '4px 10px',
+                            fontSize: '11px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            outline: 'none',
+                          }}
+                        >
                           {['javascript','typescript','python','java','csharp','cpp','php','ruby','go','rust','sql'].map(lang => (
                             <option key={lang} value={lang}>{lang}</option>
                           ))}
@@ -1562,7 +1562,7 @@ if (sessionExpired) {
                       </div>
                     </div>
                     <div style={{ height: '280px' }}>
-                      <Editor key={currentQIdx} height="100%" language={codeLanguage} theme="vs-dark" value={codeAnswer} onChange={(value) => setCodeAnswer(value || '')}
+                      <Editor key={currentQIdx} height="100%" language={codeLanguage} theme="vs-dark" value={codeAnswer} onChange={(value) => { setCodeAnswer(value || ''); }}
                         options={{ minimap: { enabled: false }, fontSize: 13, automaticLayout: true, quickSuggestions: false, suggestOnTriggerCharacters: false, acceptSuggestionOnEnter: 'off', tabCompletion: 'off', wordBasedSuggestions: 'off', parameterHints: { enabled: false }, autoClosingBrackets: 'never', autoClosingQuotes: 'never' }}
                       />
                     </div>
@@ -1573,8 +1573,8 @@ if (sessionExpired) {
                   </div>
                 )}
 
-{currentQIdx > 0 && (
-  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1, minHeight: 0 }}>
+                {currentQIdx > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1, minHeight: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <span style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', letterSpacing: '0.06em', textTransform: 'uppercase' }}>Answered</span>
                       <div style={{ flex: 1, height: '1px', background: '#F1F5F9' }} />
@@ -1582,7 +1582,8 @@ if (sessionExpired) {
                         {questions.filter(q => q.recorded).length} / {questions.length}
                       </span>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', alignContent: 'start' }}>                      {questions.slice(0, currentQIdx).map((q, i) => (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', alignContent: 'start' }}>
+                      {questions.slice(0, currentQIdx).map((q, i) => (
                         <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: '10px', padding: '10px 12px' }}>
                           <div style={{ width: '20px', height: '20px', borderRadius: '50%', background: '#16A34A', color: 'white', fontSize: '10px', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: '1px' }}>✓</div>
                           <div style={{ flex: 1, minWidth: 0 }}>
@@ -1600,7 +1601,9 @@ if (sessionExpired) {
                     </div>
                   </div>
                 )}
-<div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: 'auto', paddingTop: '12px' }}>                  {!isRecording && !questions[currentQIdx].recorded && (
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: 'auto', paddingTop: '12px' }}>
+                  {!isRecording && !questions[currentQIdx].recorded && (
                     <button style={S.btnRecord} onClick={startRecording}>
                       <span style={{ width: '10px', height: '10px', borderRadius: '50%', background: 'white', display: 'inline-block', marginRight: '10px', animation: 'pulse 1s infinite' }} />
                       Start Recording
@@ -1621,7 +1624,7 @@ if (sessionExpired) {
                     </button>
                   )}
                 </div>
-              
+
               </div>
 
               <div style={S.rightPanel}>
@@ -1683,19 +1686,19 @@ if (sessionExpired) {
                   )}
                 </div>
                 {/* Tips compact row */}
-<div style={{ display: 'flex', gap: '6px' }}>
-  {[
-    { icon: '💡', title: 'Speak clearly', sub: 'Voice transcribed live' },
-    { icon: '👁', title: 'Look at camera', sub: 'Eye contact tracked' },
-    { icon: '⏱', title: 'Use your time', sub: 'Depth over speed' },
-  ].map(t => (
-    <div key={t.title} style={{ flex: 1, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '8px', textAlign: 'center' }}>
-      <span style={{ fontSize: '13px', display: 'block', marginBottom: '3px' }}>{t.icon}</span>
-      <span style={{ fontSize: '10px', fontWeight: 700, color: '#374151', display: 'block' }}>{t.title}</span>
-      <span style={{ fontSize: '9px', color: '#94A3B8', display: 'block', marginTop: '1px', lineHeight: 1.3 }}>{t.sub}</span>
-    </div>
-  ))}
-</div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  {[
+                    { icon: '💡', title: 'Speak clearly', sub: 'Voice transcribed live' },
+                    { icon: '👁', title: 'Look at camera', sub: 'Eye contact tracked' },
+                    { icon: '⏱', title: 'Use your time', sub: 'Depth over speed' },
+                  ].map(t => (
+                    <div key={t.title} style={{ flex: 1, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '8px', textAlign: 'center' }}>
+                      <span style={{ fontSize: '13px', display: 'block', marginBottom: '3px' }}>{t.icon}</span>
+                      <span style={{ fontSize: '10px', fontWeight: 700, color: '#374151', display: 'block' }}>{t.title}</span>
+                      <span style={{ fontSize: '9px', color: '#94A3B8', display: 'block', marginTop: '1px', lineHeight: 1.3 }}>{t.sub}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
@@ -1841,7 +1844,7 @@ const S: Record<string, React.CSSProperties> = {
     padding: '32px',
     width: '100%',
   },
-  
+
   centeredWrapper: {
     width: '100%',
     display: 'flex',
@@ -1857,7 +1860,7 @@ const S: Record<string, React.CSSProperties> = {
     position: 'relative',
     boxShadow: '0 10px 30px rgba(0,0,0,0.08)',
   },
-    welcomeIcon:      { fontSize: '3rem', marginBottom: '16px', display: 'block' },
+  welcomeIcon:      { fontSize: '3rem', marginBottom: '16px', display: 'block' },
   pageTitle:        { fontSize: '26px', fontWeight: 800, color: '#0F172A', marginBottom: '10px', letterSpacing: '-0.03em' },
   pageSub:          { fontSize: '14px', color: '#64748B', lineHeight: 1.75, marginBottom: '0' },
   stepBadge:        { fontSize: '11px', fontWeight: 600, padding: '3px 10px', borderRadius: '999px' },
@@ -1880,7 +1883,7 @@ const S: Record<string, React.CSSProperties> = {
     overflow: 'hidden',
     background: '#000',
   },
-    video:            { width: '100%', height: '100%', objectFit: 'cover', display: 'block', transform: 'scaleX(-1)' },
+  video:            { width: '100%', height: '100%', objectFit: 'cover', display: 'block', transform: 'scaleX(-1)' },
   micBar:           { width: '100%', height: '8px', background: '#E2E8F0', borderRadius: '999px', overflow: 'hidden' },
   micFill:          { height: '100%', borderRadius: '999px', transition: 'width 0.1s ease, background 0.2s' },
   interviewLayout: {
@@ -1907,7 +1910,7 @@ const S: Record<string, React.CSSProperties> = {
     gap: '16px',
     minWidth: '360px',
   },
-    progressHeader:   { paddingBottom: '16px', borderBottom: '1px solid #F1F5F9' },
+  progressHeader:   { paddingBottom: '16px', borderBottom: '1px solid #F1F5F9' },
   questionCard: {
     background: '#F8FAFC',
     border: '1px solid #E2E8F0',
@@ -1916,7 +1919,7 @@ const S: Record<string, React.CSSProperties> = {
     minHeight: '220px',
     position: 'relative',
   },
-    qBadge:           { display: 'inline-block', fontSize: '10px', fontWeight: 800, letterSpacing: '0.08em', color: '#6366F1', background: 'white', border: '1px solid #C4B5FD', padding: '2px 10px', borderRadius: '999px', marginBottom: '10px' },
+  qBadge:           { display: 'inline-block', fontSize: '10px', fontWeight: 800, letterSpacing: '0.08em', color: '#6366F1', background: 'white', border: '1px solid #C4B5FD', padding: '2px 10px', borderRadius: '999px', marginBottom: '10px' },
   qText:            { fontSize: '17px', fontWeight: 600, color: '#0F172A', lineHeight: 1.6, margin: 0 },
   instructRow:      { display: 'flex', alignItems: 'flex-start', gap: '16px', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '12px 16px' },
   answeredItem:     { display: 'flex', alignItems: 'flex-start', gap: '10px', background: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: '10px', padding: '10px 12px' },

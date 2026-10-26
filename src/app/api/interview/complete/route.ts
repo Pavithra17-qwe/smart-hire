@@ -1,6 +1,5 @@
 // app/api/interview/complete/route.ts
 import { NextRequest, NextResponse } from 'next/server';
-import { v2 as cloudinary } from 'cloudinary';
 import * as admin from 'firebase-admin';
 
 // ─── Firebase Admin (lazy singleton) ────────────────────────────────────────
@@ -24,57 +23,18 @@ function getFirestore() {
   return admin.firestore();
 }
 
-// ─── Cloudinary config ───────────────────────────────────────────────────────
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME!,
-  api_key:    process.env.CLOUDINARY_API_KEY!,
-  api_secret: process.env.CLOUDINARY_API_SECRET!,
-});
-
-function toSlug(str: string, maxLen = 40): string {
-  return str
-    .toLowerCase()
-    .replace(/[^a-z0-9@._-]/g, '_')
-    .replace(/_+/g, '_')
-    .substring(0, maxLen);
-}
-
-// ─── Whisper helper stays — used nowhere now but harmless to keep ────────────
-async function transcribeAudio(buffer: Buffer, questionIdx: number): Promise<string> {
-  try {
-    if (buffer.length > 24 * 1024 * 1024) return '';
-    const whisperForm = new FormData();
-    const audioFile = new File([new Uint8Array(buffer)], `q${questionIdx + 1}.webm`, { type: 'audio/webm' });
-    whisperForm.append('file', audioFile);
-    whisperForm.append('model', 'whisper-large-v3');
-    whisperForm.append('response_format', 'text');
-    whisperForm.append('language', 'en');
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${process.env.GROQ_API_KEY}` },
-      body: whisperForm,
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) return '';
-    return (await res.text()).trim();
-  } catch { return ''; }
-}
+// NOTE: Cloudinary config, toSlug() and transcribeAudio() were removed —
+// they were unused since the upload moved to a direct browser -> Backblaze B2 PUT.
 
 export const maxDuration = 300;
 
-// ─── NEW POST — accepts JSON, no video binary ────────────────────────────────
+// ─── POST — accepts JSON only, no video binary ──────────────────────────────
 export async function POST(req: NextRequest) {
   try {
     const body           = await req.json();
     const videoUrl       = body.videoUrl       as string;
     const token          = body.token          as string;
     const candidateId    = body.candidateId    as string;
-    const candidateName  = body.candidateName  as string;
-    const candidateEmail = body.candidateEmail as string;
-    const isMerged       = body.isMerged === true;
     const transcriptsMap = (body.transcripts ?? {}) as Record<string, string>;
 
     if (!videoUrl || !token || !candidateId) {
@@ -124,6 +84,9 @@ export async function POST(req: NextRequest) {
           uploadedAt:   new Date().toISOString(),
           isMerged:     true,
         }),
+        // Never save an empty value (videoUrl is validated above, so it is always set here).
+        // This is what the "Watch Recording" button reads first.
+        ...(videoUrl ? { l1AIVideoUrl: videoUrl } : {}),
         interviewStatus:      'submitted',
         interviewSubmittedAt: admin.firestore.FieldValue.serverTimestamp(),
         lastToken:            token,

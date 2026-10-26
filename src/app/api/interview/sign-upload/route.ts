@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { v2 as cloudinary } from 'cloudinary';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME!,
-  api_key:    process.env.CLOUDINARY_API_KEY!,
-  api_secret: process.env.CLOUDINARY_API_SECRET!,
+const b2 = new S3Client({
+  region:   process.env.B2_REGION!,
+  endpoint: process.env.B2_ENDPOINT!,
+  credentials: {
+    accessKeyId:     process.env.B2_KEY_ID!,
+    secretAccessKey: process.env.B2_APPLICATION_KEY!,
+  },
 });
 
 function toSlug(str: string, maxLen = 60): string {
@@ -19,29 +23,19 @@ export async function POST(req: NextRequest) {
   try {
     const { token, candidateId, candidateName, candidateEmail } = await req.json();
 
-    const timestamp = Math.round(Date.now() / 1000);
-    const folder    = `smarthire/interviews/${toSlug(`${candidateName}_${candidateEmail ?? ''}`)}`;
-    const public_id = 'full_interview';
+    const folder = `smarthire/interviews/${toSlug(`${candidateName}_${candidateEmail ?? ''}`)}`;
+    const key    = `${folder}/full_interview_${token}.webm`;
 
-    const signature = cloudinary.utils.api_sign_request(
-      {
-        timestamp,
-        folder,
-        public_id,
-        overwrite: false,
-        tags: `interview,candidate_${candidateId},token_${token}`,
-      },
-      process.env.CLOUDINARY_API_SECRET!
-    );
-
-    return NextResponse.json({
-      signature,
-      timestamp,
-      folder,
-      public_id,
-      api_key:    process.env.CLOUDINARY_API_KEY!,
-      cloud_name: process.env.CLOUDINARY_CLOUD_NAME!,
+    const command = new PutObjectCommand({
+      Bucket:      process.env.B2_BUCKET_NAME!,
+      Key:         key,
+      ContentType: 'video/webm',
     });
+
+    const uploadUrl = await getSignedUrl(b2, command, { expiresIn: 600 });
+    const publicUrl = `${process.env.B2_PUBLIC_URL}/${key}`;
+
+    return NextResponse.json({ uploadUrl, publicUrl, key });
 
   } catch (err: any) {
     console.error('[sign-upload] Failed:', err);

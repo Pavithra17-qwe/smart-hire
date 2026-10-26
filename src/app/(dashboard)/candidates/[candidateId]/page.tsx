@@ -1085,6 +1085,17 @@ const AIInterviewCountdownWithFallback: React.FC<{
 };
 
 // ─── AI SCORE REPORT (shown inline inside L1 card once interview completes) ──
+// DROP-IN REPLACEMENT: in app/candidates/[candidateId]/page.tsx, delete the existing
+// `const AIScoreReport ... };` component (from the "AI SCORE REPORT" comment down to the
+// closing `};` just before "STAGE 2 & 3: L1 / L2 INTERVIEW") and paste this in its place.
+// No new imports needed: React, useAuth, Textarea, Button, AlertCircle, ScoreRing,
+// ExportInterviewButton and UpdatedByBadge are already imported/defined in that file.
+//
+// CHANGES vs. old version:
+//   1. recordingRef also falls back to videoAnswers[].videoUrl (empty l1AIVideoUrl no longer hides it)
+//   2. Bucket is private, so the video URL is exchanged for a signed link via /api/interview/sign-view
+//   3. Explicit "No recording available" state, loading + error states, Hide/Watch toggle
+//   4. Removed the hard-coded "5 questions · ~12 min" label
 const AIScoreReport: React.FC<{
   candidate: Candidate;
   role: UserRole | null;
@@ -1093,10 +1104,53 @@ const AIScoreReport: React.FC<{
   history: CandidateHistoryItem[];
   onAction: (action: string, payload: any) => void;
 }> = ({ candidate, role, status, savedFeedback, history, onAction }) => {
+  const { user } = useAuth();
   const [hrNotes,   setHrNotes]   = React.useState('');
   const [videoOpen, setVideoOpen] = React.useState(false);
   const [hrErr,     setHrErr]     = React.useState('');
   const [reScoring, setReScoring] = React.useState(false);
+
+  // ── Watch Recording state ───────────────────────────────────────────────────
+  const [videoSrc,     setVideoSrc]     = React.useState('');
+  const [videoLoading, setVideoLoading] = React.useState(false);
+  const [videoErr,     setVideoErr]     = React.useState('');
+
+  // `||` skips empty strings, so an empty l1AIVideoUrl falls through to videoAnswers
+  const recordingRef: string =
+    (candidate as any).l1AIVideoKey ||
+    (candidate as any).l1AIVideoUrl ||
+    (candidate as any).l1VideoKey ||
+    (candidate as any).l1VideoUrl ||
+    (candidate as any).l1VideoURL ||
+    (candidate as any).l1VideoUrls?.[0] ||
+    (((candidate as any).videoAnswers || []).find((v: any) => v?.videoUrl)?.videoUrl) ||
+    '';
+
+  const handleWatchRecording = async () => {
+    if (videoOpen) { setVideoOpen(false); return; }
+    setVideoOpen(true);
+    if (videoSrc) return;
+    setVideoLoading(true);
+    setVideoErr('');
+    try {
+      const idToken = await (user as any)?.getIdToken?.();
+      const res = await fetch('/api/interview/sign-view', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({ videoRef: recordingRef }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load recording');
+      setVideoSrc(data.url);
+    } catch (e: any) {
+      setVideoErr(e.message || 'Could not load recording');
+    } finally {
+      setVideoLoading(false);
+    }
+  };
 
   const overallScore = (candidate as any).l1AIScore              ?? null;
   const techScore    = (candidate as any).l1AITechnicalScore     ?? null;
@@ -1104,7 +1158,6 @@ const AIScoreReport: React.FC<{
   const bodyScore    = (candidate as any).l1AIBodyLanguageScore  ?? null;
   const eyeScore     = (candidate as any).l1AIEyeContactScore    ?? null;
   const summary      = (candidate as any).l1AISummary            || '';
-  const rec          = (candidate as any).l1AIRecommendation     || '';
   const strengths    = (candidate as any).l1AIStrengths          || [];
   const improvements = (candidate as any).l1AIImprovements       || [];
 
@@ -1152,21 +1205,6 @@ const AIScoreReport: React.FC<{
     return 'Needs Work';
   };
 
-  const recBg    = rec === 'Strong Yes' ? '#DCFCE7' : rec === 'Yes' ? '#EFF6FF' : rec === 'Maybe' ? '#FFFBEB' : '#FEE2E2';
-  const recColor = rec === 'Strong Yes' ? '#15803D' : rec === 'Yes' ? '#1D4ED8' : rec === 'Maybe' ? '#92400E'  : '#991B1B';
-  const recIcon  = rec === 'Strong Yes' ? '🌟'      : rec === 'Yes' ? '✅'      : rec === 'Maybe' ? '🤔'       : '❌';
-
-  const oColor  = scoreColor(overallScore);
-  const oBg     = scoreBg(overallScore);
-  const oBorder = scoreBorder(overallScore);
-
-  const categories = [
-    { label: 'Technical',     icon: '💻', score: techScore },
-    { label: 'Communication', icon: '🗣️', score: commScore },
-    { label: 'Body Language', icon: '🧍', score: bodyScore },
-    { label: 'Eye Contact',   icon: '👁️', score: eyeScore  },
-  ];
-
   // ── Re-score handler ────────────────────────────────────────────────────────
   const handleReScore = async () => {
     setReScoring(true);
@@ -1187,7 +1225,7 @@ const AIScoreReport: React.FC<{
         }),
       });
       const data = await res.json();
-      if (!res.ok) { alert(data.error || 'Re-scoring failed.'); return; } 
+      if (!res.ok) { alert(data.error || 'Re-scoring failed.'); return; }
       console.log('[ReScore] Result:', data);
       alert(`Re-scoring complete! Score: ${data.score}. The page will update automatically.`);
     } catch (err) {
@@ -1208,23 +1246,15 @@ const AIScoreReport: React.FC<{
           <span style={{ fontWeight: '700', fontSize: '14px', color: '#111827' }}>AI Interview Report</span>
         </div>
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-
-{/* Status Badge */}
-<span style={{
-  fontSize: '11px',
-  fontWeight: 700,
-  padding: '3px 10px',
-  borderRadius: '999px',
-  background: evaluationFailed ? '#FEF3C7' : '#D1FAE5',
-  color: evaluationFailed ? '#92400E' : '#065F46',
-}}>
-  {evaluationFailed ? '⚠ Needs Manual Review' : '✓ Interview Completed'}
-</span>
-
-{/* Export Button */}
-<ExportInterviewButton candidateDoc={candidate} />
-
-</div>
+          <span style={{
+            fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px',
+            background: evaluationFailed ? '#FEF3C7' : '#D1FAE5',
+            color: evaluationFailed ? '#92400E' : '#065F46',
+          }}>
+            {evaluationFailed ? '⚠ Needs Manual Review' : '✓ Interview Completed'}
+          </span>
+          <ExportInterviewButton candidateDoc={candidate} />
+        </div>
       </div>
 
       {/* ── Score section ── */}
@@ -1254,40 +1284,41 @@ const AIScoreReport: React.FC<{
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-
-            {/* Overall ring*/}
             <div style={{
-  display: 'flex', alignItems: 'center', gap: '24px',
-  background: '#F9FAFB', borderRadius: '12px',
-  padding: '20px 24px', border: '1px solid #F1F5F9', flexWrap: 'wrap',
-}}>
-  {/* Overall — large */}
-  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-    <ScoreRing score={overallScore} size={96} strokeWidth={6} />
-    <span style={{ fontSize: '12px', fontWeight: 600, color: '#374151' }}>Overall</span>
-    <span style={{ fontSize: '10px', padding: '2px 8px', borderRadius: '999px', fontWeight: 600,
-      background: scoreBg(overallScore), color: scoreColor(overallScore), border: `1px solid ${scoreBorder(overallScore)}` }}>
-      {scoreLabel(overallScore)}
-    </span>
-  </div>
+              display: 'flex', alignItems: 'center', gap: '24px',
+              background: '#F9FAFB', borderRadius: '12px',
+              padding: '20px 24px', border: '1px solid #F1F5F9', flexWrap: 'wrap',
+            }}>
+              {/* Overall — large */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                <ScoreRing score={overallScore} size={96} strokeWidth={6} />
+                <span style={{ fontSize: '12px', fontWeight: 600, color: '#374151' }}>Overall</span>
+                <span style={{
+                  fontSize: '10px', padding: '2px 8px', borderRadius: '999px', fontWeight: 600,
+                  background: scoreBg(overallScore), color: scoreColor(overallScore),
+                  border: `1px solid ${scoreBorder(overallScore)}`,
+                }}>
+                  {scoreLabel(overallScore)}
+                </span>
+              </div>
 
-  {/* Divider */}
-  <div style={{ width: '1px', height: '80px', background: '#E5E7EB', flexShrink: 0 }} />
+              <div style={{ width: '1px', height: '80px', background: '#E5E7EB', flexShrink: 0 }} />
 
-  {/* 4 categories — same smaller size */}
-  <div style={{ display: 'flex', gap: '0px', flex: 1, alignItems: 'flex-start', justifyContent: 'space-evenly' }}>    {[
-      { label: 'Technical',     score: techScore },
-      { label: 'Communication', score: commScore },
-      { label: 'Body language', score: bodyScore },
-      { label: 'Eye contact',   score: eyeScore  },
-    ].map(({ label, score }) => (
-      <div key={label} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
-        <ScoreRing score={score} size={64} strokeWidth={5} />
-        <span style={{ fontSize: '11px', fontWeight: 600, color: '#6B7280', textAlign: 'center' }}>{label}</span>
-      </div>
-    ))}
-  </div>
-</div>
+              {/* 4 categories */}
+              <div style={{ display: 'flex', gap: '0px', flex: 1, alignItems: 'flex-start', justifyContent: 'space-evenly' }}>
+                {[
+                  { label: 'Technical',     score: techScore },
+                  { label: 'Communication', score: commScore },
+                  { label: 'Body language', score: bodyScore },
+                  { label: 'Eye contact',   score: eyeScore  },
+                ].map(({ label, score }) => (
+                  <div key={label} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+                    <ScoreRing score={score} size={64} strokeWidth={5} />
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#6B7280', textAlign: 'center' }}>{label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1299,179 +1330,94 @@ const AIScoreReport: React.FC<{
           <p style={{ fontSize: '12px', color: '#374151', margin: 0, lineHeight: 1.7 }}>{summary}</p>
         </div>
       )}
-{/* ── Strengths + Improvements + Video ── */}
-{/* ── Strengths + Improvements ── */}
-{!evaluationFailed && (strengths.length > 0 || improvements.length > 0) && (
-  <div
-    style={{
-      padding: '0 16px 14px',
-      display: 'grid',
-      gridTemplateColumns: '1fr 1fr',
-      gap: '14px',
-      alignItems: 'stretch',
-    }}
-  >
 
-    {/* LEFT — Strengths */}
-    {strengths.length > 0 && (
-      <div
-        style={{
-          background: '#F0FDF4',
-          border: '1px solid #86EFAC',
-          borderRadius: '12px',
-          padding: '14px 16px',
-          height: '100%',
-        }}
-      >
-        <p
-          style={{
-            fontSize: '11px',
-            fontWeight: 700,
-            color: '#15803D',
-            margin: '0 0 10px',
-            textTransform: 'uppercase',
-            letterSpacing: '0.05em',
-          }}
-        >
-          ✓ Strengths
-        </p>
+      {/* ── Strengths + Improvements ── */}
+      {!evaluationFailed && (strengths.length > 0 || improvements.length > 0) && (
+        <div style={{ padding: '0 16px 14px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '14px', alignItems: 'stretch' }}>
 
-        {(strengths as string[]).map((s: string, i: number) => (
-          <div
-            key={i}
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '8px',
-              marginBottom: i < strengths.length - 1 ? '8px' : 0,
-            }}
-          >
-            <span
-              style={{
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                background: '#16A34A',
-                flexShrink: 0,
-                marginTop: '6px',
-              }}
-            />
-            <p
-              style={{
-                fontSize: '13px',
-                color: '#374151',
-                margin: 0,
-                lineHeight: 1.6,
-              }}
-            >
-              {s}
-            </p>
-          </div>
-        ))}
-      </div>
-    )}
+          {strengths.length > 0 && (
+            <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: '12px', padding: '14px 16px', height: '100%' }}>
+              <p style={{ fontSize: '11px', fontWeight: 700, color: '#15803D', margin: '0 0 10px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                ✓ Strengths
+              </p>
+              {(strengths as string[]).map((s: string, i: number) => (
+                <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginBottom: i < strengths.length - 1 ? '8px' : 0 }}>
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#16A34A', flexShrink: 0, marginTop: '6px' }} />
+                  <p style={{ fontSize: '13px', color: '#374151', margin: 0, lineHeight: 1.6 }}>{s}</p>
+                </div>
+              ))}
+            </div>
+          )}
 
-    {/* RIGHT — To Improve */}
-    {improvements.length > 0 && (
-      <div
-        style={{
-          background: '#FFFBEB',
-          border: '1px solid #FCD34D',
-          borderRadius: '12px',
-          padding: '14px 16px',
-          height: '100%',
-        }}
-      >
-        <p
-          style={{
-            fontSize: '11px',
-            fontWeight: 700,
-            color: '#92400E',
-            margin: '0 0 10px',
-            textTransform: 'uppercase',
-            letterSpacing: '0.05em',
-          }}
-        >
-          ↑ To Improve
-        </p>
-
-        {(improvements as string[]).map((s: string, i: number) => (
-          <div
-            key={i}
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: '8px',
-              marginBottom: i < improvements.length - 1 ? '8px' : 0,
-            }}
-          >
-            <span
-              style={{
-                width: '6px',
-                height: '6px',
-                borderRadius: '50%',
-                background: '#D97706',
-                flexShrink: 0,
-                marginTop: '6px',
-              }}
-            />
-            <p
-              style={{
-                fontSize: '13px',
-                color: '#374151',
-                margin: 0,
-                lineHeight: 1.6,
-              }}
-            >
-              {s}
-            </p>
-          </div>
-        ))}
-      </div>
-    )}
-  </div>
-)}
-    {/* Watch Recording */}
-    {(() => {
-  const recordingUrl =
-    (candidate as any).l1AIVideoUrl ||
-    (candidate as any).l1VideoUrl ||
-    ((candidate as any).l1VideoUrls && (candidate as any).l1VideoUrls[0]) ||
-    '';
-  return recordingUrl && (
-    <div>
-      <button
-        onClick={() => setVideoOpen(prev => !prev)}
-        style={{
-          display: 'inline-flex', alignItems: 'center', gap: '7px',
-          fontSize: '13px', fontWeight: 600, padding: '8px 16px',
-          background: '#F5F3FF', border: '1px solid #DDD6FE',
-          borderRadius: '8px', color: '#6D28D9', cursor: 'pointer',
-        }}
-      >
-        ▶ Watch Recording
-        <span style={{ fontSize: '11px', color: '#9CA3AF', fontWeight: 400 }}>5 questions · ~12 min</span>
-      </button>
-
-      {videoOpen && (
-        <div style={{
-          marginTop: '10px', borderRadius: '10px', overflow: 'hidden',
-          border: '1px solid #E5E7EB', background: '#000',
-          aspectRatio: '16/9', width: '100%',
-        }}>
-          <video
-            src={recordingUrl}
-            controls
-            style={{ width: '100%', height: '100%', display: 'block' }}
-          />
+          {improvements.length > 0 && (
+            <div style={{ background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: '12px', padding: '14px 16px', height: '100%' }}>
+              <p style={{ fontSize: '11px', fontWeight: 700, color: '#92400E', margin: '0 0 10px', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                ↑ To Improve
+              </p>
+              {(improvements as string[]).map((s: string, i: number) => (
+                <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginBottom: i < improvements.length - 1 ? '8px' : 0 }}>
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#D97706', flexShrink: 0, marginTop: '6px' }} />
+                  <p style={{ fontSize: '13px', color: '#374151', margin: 0, lineHeight: 1.6 }}>{s}</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
-    </div>
-  );
-})()}
-  
 
-      {/* ── HR Decision panel (scores available) ── */}
+      {/* ── Watch Recording (signed URL — bucket is private) ── */}
+      {!recordingRef ? (
+        <div style={{
+          margin: '0 16px 14px', display: 'flex', alignItems: 'center', gap: '7px',
+          fontSize: '12px', color: '#9CA3AF', background: '#F9FAFB',
+          border: '1px solid #E5E7EB', borderRadius: '8px', padding: '8px 14px',
+        }}>
+          🎥 No recording is available for this interview.
+        </div>
+      ) : (
+        <div style={{ margin: '0 16px 14px' }}>
+          <button
+            onClick={handleWatchRecording}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '7px',
+              fontSize: '13px', fontWeight: 600, padding: '8px 16px',
+              background: '#F5F3FF', border: '1px solid #DDD6FE',
+              borderRadius: '8px', color: '#6D28D9', cursor: 'pointer',
+            }}
+          >
+            {videoOpen ? '✕ Hide Recording' : '▶ Watch Recording'}
+          </button>
+
+          {videoOpen && (
+            <div style={{ marginTop: '10px' }}>
+              {videoLoading && (
+                <p style={{ fontSize: '12px', color: '#6B7280', margin: 0 }}>⏳ Loading recording…</p>
+              )}
+              {videoErr && (
+                <p style={{ fontSize: '12px', color: '#DC2626', margin: 0 }}>⚠ {videoErr}</p>
+              )}
+              {videoSrc && (
+                <div style={{
+                  borderRadius: '10px', overflow: 'hidden', border: '1px solid #E5E7EB',
+                  background: '#000', aspectRatio: '16/9', width: '100%',
+                }}>
+                  <video
+                    src={videoSrc}
+                    controls
+                    preload="metadata"
+                    style={{ width: '100%', height: '100%', display: 'block' }}
+                    onError={() => {
+                      setVideoSrc('');
+                      setVideoErr('Recording link expired or failed to load. Click Hide, then Watch again.');
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ── HR Decision panel (scores available) ── */}
       {role === 'hr' && !isDone && !evaluationFailed && status !== 'On Hold' && (
         <div style={{ margin: '0 16px 16px', background: '#F8F7FF', borderRadius: '10px', padding: '14px', border: '1px solid #DDD6FE' }}>
@@ -1525,8 +1471,7 @@ const AIScoreReport: React.FC<{
       )}
 
       {/* ── HR Decision panel (evaluation failed) ── */}
-     {/* ── HR Decision panel (evaluation failed) ── */}
-     {role === 'hr' && !isDone && evaluationFailed && status !== 'On Hold' && (
+      {role === 'hr' && !isDone && evaluationFailed && status !== 'On Hold' && (
         <div style={{ margin: '0 16px 16px', background: '#FFF8F8', borderRadius: '10px', padding: '14px', border: '1px solid #FECACA' }}>
           <p style={{ fontSize: '13px', fontWeight: 700, color: '#991B1B', margin: '0 0 4px' }}>👤 Manual Decision Required</p>
           <p style={{ fontSize: '12px', color: '#6B7280', margin: '0 0 10px' }}>
@@ -1581,7 +1526,7 @@ const AIScoreReport: React.FC<{
       {isDone && savedFeedback && (
         <div style={{ margin: '0 16px 16px', background: status === 'Rejected' ? '#FFF8F8' : '#F0FDF9', border: `1px solid ${status === 'Rejected' ? '#FECACA' : '#6EE7B7'}`, borderRadius: '8px', padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <p style={{ fontSize: '12px', fontWeight: 700, margin: 0, color: status === 'Rejected' ? '#DC2626' : '#059669' }}>
-          {status === 'Rejected' ? '✕ Rejected by HR' : '✓ Moved to L1 Technical Round by HR'}
+            {status === 'Rejected' ? '✕ Rejected by HR' : '✓ Moved to L1 Technical Round by HR'}
           </p>
           <p style={{ fontSize: '12px', color: '#374151', margin: 0 }}>{savedFeedback}</p>
           <UpdatedByBadge history={history} stage="L1 Interview" actions={['ai-select', 'ai-reject']} />
