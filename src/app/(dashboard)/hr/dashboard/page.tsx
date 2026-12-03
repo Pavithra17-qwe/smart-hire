@@ -23,6 +23,7 @@ import {
   Carousel, CarouselContent, CarouselItem,
   CarouselNext, CarouselPrevious,
 } from "@/components/ui/carousel";
+import { getScreeningDisplayStatus } from "@/lib/screeningStatus";
 import {
   Users, Briefcase, Calendar, Send, UserCheck,
   BrainCircuit, PlusCircle, Eye, Loader2,
@@ -48,7 +49,9 @@ interface Candidate {
   l2Status?: string; l2ScheduledDate?: string; l2TimeSlot?: string;
   l2ManagerStatus?: string; l2ManagerScheduledDate?: string; l2ManagerTimeSlot?: string;
   hrStatus?: string; hrScheduledDate?: string; hrTimeSlot?: string;
+  documentStatus?: string;
   offerStatus?: string;
+  onboardingStatus?: string;
   aiScore?: number;
   createdDate?: any;
   createdAt?: any;
@@ -96,6 +99,13 @@ function normalize(s: any): string {
   if (v === "in progress") return "In Progress";
   if (v === "on hold") return "On Hold";
   if (v === "expired") return "Expired";
+  if (v === "locked") return "Locked";
+  if (v === "uploaded") return "Uploaded";
+  if (v === "verified") return "Verified";
+  if (v === "joined") return "Joined";
+  if (v === "not joined") return "Not Joined";
+  if (v === "interview submitted") return "Interview Submitted";
+  if (v === "needs manual review") return "Needs Manual Review";
   return s || "Pending";
 }
 
@@ -106,12 +116,14 @@ function normalize(s: any): string {
 //
 // NOTE ON FIELD MAPPING: Candidate History (the source of truth for these
 // fields) maps display stages to Firestore fields as:
-//   Screening Status → l1Status
-//   L1 Status        → l2Status
-//   L2 Status         → l2ManagerStatus
+//   Screening Status     → l1Status
+//   L1 Status            → l2Status
+//   L2 Status            → l2ManagerStatus
+//   Document Verification → documentStatus
+//   Onboarding           → onboardingStatus
 // This file mirrors that exact mapping so the Dashboard and Candidate
 // History page agree on what each candidate's stage statuses mean.
-const STAGE_ORDER = ["resume", "screening", "l1", "l2", "hr", "offer"] as const;
+const STAGE_ORDER = ["resume", "screening", "l1", "l2", "hr", "document", "offer", "onboarding"] as const;
 type StageKey = typeof STAGE_ORDER[number];
 
 function getCandidateProgress(c: Candidate) {
@@ -121,7 +133,9 @@ function getCandidateProgress(c: Candidate) {
     l1: c.l2Status || "Pending",
     l2: c.l2ManagerStatus || "Pending",
     hr: c.hrStatus || "Pending",
+    document: c.documentStatus || "Locked",
     offer: c.offerStatus || "Pending",
+    onboarding: c.onboardingStatus || "Locked",
   };
   const isPassed: Record<StageKey, (s: string) => boolean> = {
     resume: s => s === "Accepted",
@@ -129,7 +143,13 @@ function getCandidateProgress(c: Candidate) {
     l1: s => s === "Selected",
     l2: s => s === "Selected",
     hr: s => s === "Selected",
-    offer: s => s === "Released" || s === "Accepted",
+    // "Locked" here only happens for older candidates who passed HR before
+    // this stage existed, so they are treated as having skipped it.
+    document: s => s === "Verified" || s === "Locked",
+    // Accepted offers stay in the Offer column until onboarding actually starts
+    // (same as Candidate History, which reads onboardingStatus directly).
+    offer: s => s === "Accepted" && statuses.onboarding !== "Locked",
+    onboarding: s => s === "Joined",
   };
 
   let lastPassedIdx = -1;
@@ -342,11 +362,15 @@ export default function HRDashboard() {
           return {
             id: doc.id, ...r,
             resumeReviewStatus: normalize(r.resumeReviewStatus),
-            l1Status: normalize(r.l1Status),
+            // Derived Screening status (Interview Submitted / Needs Manual Review / In Progress),
+            // falls back to the stored l1Status. Same helper as Candidate History + Candidate page.
+            l1Status: normalize(r.l1Status ? getScreeningDisplayStatus(r) : r.l1Status),
             l2Status: normalize(r.l2Status),
             l2ManagerStatus: normalize(r.l2ManagerStatus),
             hrStatus: normalize(r.hrStatus),
+            documentStatus: r.documentStatus ? normalize(r.documentStatus) : "Locked",
             offerStatus: normalize(r.offerStatus),
+            onboardingStatus: r.onboardingStatus ? normalize(r.onboardingStatus) : "Locked",
             finalStatus: r.finalStatus || "In Progress",
             createdAt: r.createdAt?.toDate?.() || r.createdDate?.toDate?.() || new Date(),
           } as Candidate;
@@ -375,10 +399,8 @@ export default function HRDashboard() {
 
 
   // ── Unique projects for filter ───────────────────────────────────────────────
-  // ── Unique projects for filter ───────────────────────────────────────────────
-  // FIX: dropdown must show ALL projects (Active + Inactive), not just Active
-  // ones. The status check that excluded Inactive projects has been removed;
-  // every project with a non-empty projectName is now included.
+  // Dropdown shows ALL projects (Active + Inactive); every project with a
+  // non-empty projectName is included.
   const projects = useMemo(() => {
     const set = new Set<string>();
     jobRequisitions.forEach(jr => {
@@ -388,7 +410,7 @@ export default function HRDashboard() {
   }, [jobRequisitions]);
 
   // ── Reset the Project filter if the currently selected project
-  // no longer exists in the active list (deleted / archived) ──────────────
+  // no longer exists in the list (deleted / archived) ──────────────────────
   useEffect(() => {
     if (filterProject !== "all" && !projects.includes(filterProject)) {
       setFilterProject("all");
@@ -408,7 +430,7 @@ export default function HRDashboard() {
   const filtered = useMemo(() => {
     const stageMap: Record<string, string> = {
       resume: "resumeReviewStatus", screening: "l1Status", l1: "l2Status", l2: "l2ManagerStatus",
-      hr: "hrStatus", offer: "offerStatus", final: "finalStatus",
+      hr: "hrStatus", document: "documentStatus", offer: "offerStatus", onboarding: "onboardingStatus", final: "finalStatus",
     };
     return candidates.filter(c => {
       if (filterDesignation !== "all" && c.candidateDesignation !== filterDesignation) return false;
@@ -506,48 +528,51 @@ export default function HRDashboard() {
   };
 
   // ── Derived stats from filtered ───────────────────────────────────────────
-  // ── Derived stats from filtered ───────────────────────────────────────────
   const stats = useMemo(() => {
     const progress = filtered.map(getCandidateProgress);
+    const count = (key: StageKey, ...statuses: string[]) =>
+      progress.filter(p => p.currentKey === key && statuses.includes(p.currentStatus)).length;
 
-    // ── Interview Stage Breakdown (current stage only) ──────────────────
-    const resumeCurrentAccepted = progress.filter(p => p.currentKey === "resume" && p.currentStatus === "Accepted").length;
-    const resumeRejected = progress.filter(p => p.currentKey === "resume" && p.currentStatus === "Rejected").length;
-    const resumeOnHold = progress.filter(p => p.currentKey === "resume" && p.currentStatus === "On Hold").length;
-    const resumePending = progress.filter(p => p.currentKey === "resume" && p.currentStatus === "Pending").length;
+    // Resume
+    const resumeRejected = count("resume", "Rejected");
+    const resumeOnHold = count("resume", "On Hold");
+    const resumePending = count("resume", "Pending");
 
-    const screeningCurrentSelected = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "Selected").length;
-    const screeningScheduled = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "Scheduled").length;
-    const screeningRescheduled = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "Rescheduled").length;
-    const screeningRejected = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "Rejected").length;
-    const screeningOnHold = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "On Hold").length;
-    const screeningExpired = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "Expired").length;
-    const screeningPending = progress.filter(p => p.currentKey === "screening" && p.currentStatus === "Pending").length;
+    // Screening (includes the new derived statuses)
+    const screeningScheduled = count("screening", "Scheduled");
+    const screeningRescheduled = count("screening", "Rescheduled");
+    const screeningInProgress = count("screening", "In Progress");
+    const screeningSubmitted = count("screening", "Interview Submitted");
+    const screeningNeedsReview = count("screening", "Needs Manual Review");
+    const screeningRejected = count("screening", "Rejected");
+    const screeningOnHold = count("screening", "On Hold");
+    const screeningExpired = count("screening", "Expired");
 
-    const l1CurrentSelected = progress.filter(p => p.currentKey === "l1" && p.currentStatus === "Selected").length;
-    const l1Scheduled = progress.filter(p => p.currentKey === "l1" && p.currentStatus === "Scheduled").length;
-    const l1Rejected = progress.filter(p => p.currentKey === "l1" && p.currentStatus === "Rejected").length;
-    const l1OnHold = progress.filter(p => p.currentKey === "l1" && p.currentStatus === "On Hold").length;
-    const l1Pending = progress.filter(p => p.currentKey === "l1" && p.currentStatus === "Pending").length;
+    // L1 / L2 / HR
+    const l1Scheduled = count("l1", "Scheduled"), l1Rejected = count("l1", "Rejected"), l1OnHold = count("l1", "On Hold"), l1Pending = count("l1", "Pending");
+    const l2Scheduled = count("l2", "Scheduled"), l2Rejected = count("l2", "Rejected"), l2OnHold = count("l2", "On Hold"), l2Pending = count("l2", "Pending");
+    const hrScheduled = count("hr", "Scheduled"), hrRejected = count("hr", "Rejected"), hrOnHold = count("hr", "On Hold"), hrPending = count("hr", "Pending");
 
-    const l2CurrentSelected = progress.filter(p => p.currentKey === "l2" && p.currentStatus === "Selected").length;
-    const l2Scheduled = progress.filter(p => p.currentKey === "l2" && p.currentStatus === "Scheduled").length;
-    const l2Rejected = progress.filter(p => p.currentKey === "l2" && p.currentStatus === "Rejected").length;
-    const l2OnHold = progress.filter(p => p.currentKey === "l2" && p.currentStatus === "On Hold").length;
-    const l2Pending = progress.filter(p => p.currentKey === "l2" && p.currentStatus === "Pending").length;
+    // Document Verification
+    const docPending = count("document", "Pending");
+    const docUploaded = count("document", "Uploaded");
+    const docRejected = count("document", "Rejected");
+    const docOnHold = count("document", "On Hold");
 
-    const hrCurrentSelected = progress.filter(p => p.currentKey === "hr" && p.currentStatus === "Selected").length;
-    const hrScheduled = progress.filter(p => p.currentKey === "hr" && p.currentStatus === "Scheduled").length;
-    const hrRejected = progress.filter(p => p.currentKey === "hr" && p.currentStatus === "Rejected").length;
-    const hrOnHold = progress.filter(p => p.currentKey === "hr" && p.currentStatus === "On Hold").length;
-    const hrPending = progress.filter(p => p.currentKey === "hr" && p.currentStatus === "Pending").length;
+    // Offer (Locked = document verified, waiting for approval)
+    const offerAwaitingApproval = count("offer", "Locked");
+    const offerPending = count("offer", "Pending");
+    const offerReleased = count("offer", "Released");
+    const offerAccepted = count("offer", "Accepted");
+    const offerRejected = count("offer", "Rejected");
+    const offerOnHold = count("offer", "On Hold");
 
-    // Offer stage is terminal and always reflects the live offerStatus field directly.
-    const offerPending = progress.filter(p => p.currentKey === "offer" && p.currentStatus === "Pending").length;
-    const offerReleasedRaw = progress.filter(p => p.currentKey === "offer" && p.currentStatus === "Released").length;
-    const offerAccepted = progress.filter(p => p.currentKey === "offer" && p.currentStatus === "Accepted").length;
-    const offerRejected = progress.filter(p => p.currentKey === "offer" && p.currentStatus === "Rejected").length;
-    const offerOnHold = progress.filter(p => p.currentKey === "offer" && p.currentStatus === "On Hold").length;
+    // Onboarding
+    const onboardingPending = count("onboarding", "Pending");
+    const onboardingInProgress = count("onboarding", "In Progress");
+    const onboardingJoined = count("onboarding", "Joined");
+    const onboardingNotJoined = count("onboarding", "Not Joined");
+    const onboardingOnHold = count("onboarding", "On Hold");
 
     return {
       total: filtered.length,
@@ -555,29 +580,27 @@ export default function HRDashboard() {
       hired: filtered.filter(c => c.finalStatus === "Completed").length,
       rejected: filtered.filter(c => c.finalStatus === "Rejected").length,
 
-      // ── Hiring Funnel counts ──────────────────────────────────────────
-      // Resume Reviewed = every candidate who has entered the AI Screening
-      // stage, regardless of screening outcome: Scheduled + On Hold +
-      // Expired + Rescheduled (excludes Rejected/Pending — those haven't
-      // meaningfully "entered" screening from a funnel perspective).
-      resumeAccepted: screeningScheduled + screeningOnHold + screeningExpired + screeningRescheduled,
-      screeningSelected: l1Scheduled + l1OnHold + l1Pending,
-      l1Selected: l2Scheduled + l2OnHold + l2Pending,
-      l2Selected: hrScheduled + hrOnHold + hrPending,
-      hrSelected: offerReleasedRaw + offerOnHold + offerPending,
-      offerReleasedFunnel: offerAccepted,
+      // Hiring funnel: active candidates only, grouped by current stage
+      funnelResumeReviewed: screeningScheduled + screeningRescheduled + screeningInProgress + screeningSubmitted + screeningNeedsReview + screeningOnHold + screeningExpired,
+      funnelScreeningSelected: l1Scheduled + l1OnHold + l1Pending,
+      funnelL1Selected: l2Scheduled + l2OnHold + l2Pending,
+      funnelL2Selected: hrScheduled + hrOnHold + hrPending,
+      funnelHrSelected: docPending + docUploaded + docOnHold,
+      funnelDocsVerified: offerAwaitingApproval + offerPending + offerReleased + offerOnHold,
+      funnelOfferAccepted: offerAccepted + onboardingPending + onboardingInProgress + onboardingOnHold,
+      funnelJoined: onboardingJoined,
 
-      // ── Interview Stage Breakdown (current stage only) ──────────────────
-      resumeCurrentAccepted, resumeRejected, resumeOnHold, resumePending,
-      screeningCurrentSelected, screeningScheduled, screeningRescheduled, screeningRejected, screeningOnHold, screeningExpired, screeningPending,
-      l1CurrentSelected, l1Scheduled, l1Rejected, l1OnHold, l1Pending,
-      l2CurrentSelected, l2Scheduled, l2Rejected, l2OnHold, l2Pending,
-      hrCurrentSelected, hrScheduled, hrRejected, hrOnHold, hrPending,
-      offerPending, offerReleased: offerReleasedRaw, offerAccepted, offerRejected, offerOnHold,
+      resumeRejected, resumeOnHold, resumePending,
+      screeningScheduled, screeningRescheduled, screeningInProgress, screeningSubmitted, screeningNeedsReview, screeningRejected, screeningOnHold, screeningExpired,
+      l1Scheduled, l1Rejected, l1OnHold, l1Pending,
+      l2Scheduled, l2Rejected, l2OnHold, l2Pending,
+      hrScheduled, hrRejected, hrOnHold, hrPending,
+      docPending, docUploaded, docRejected, docOnHold,
+      offerAwaitingApproval, offerPending, offerReleased, offerAccepted, offerRejected, offerOnHold,
+      onboardingPending, onboardingInProgress, onboardingJoined, onboardingNotJoined, onboardingOnHold,
     };
   }, [filtered]);
 
-  // ── Funnel donut ──────────────────────────────────────────────────────────
   // ── Funnel donut ──────────────────────────────────────────────────────────
   const funnelData = useMemo(() => {
     const stageLabelMap: Record<string, string> = {
@@ -586,15 +609,13 @@ export default function HRDashboard() {
       l1: "L1 Round Selected",
       l2: "L2 Round Selected",
       hr: "HR Round Selected",
+      document: "Document Verification",
       offer: "Offer Accepted",
+      onboarding: "Onboarding",
     };
     const stageColorMap: Record<string, string> = {
-      resume: "#6366F1",
-      screening: "#14B8A6",
-      l1: "#3B82F6",
-      l2: "#F59E0B",
-      hr: "#EC4899",
-      offer: "#8B5CF6",
+      resume: "#6366F1", screening: "#14B8A6", l1: "#3B82F6", l2: "#F59E0B",
+      hr: "#EC4899", document: "#06B6D4", offer: "#8B5CF6", onboarding: "#10B981",
     };
 
     if (filterStage !== "all" && stageLabelMap[filterStage]) {
@@ -607,12 +628,14 @@ export default function HRDashboard() {
     }
 
     return [
-      { name: "Resume Reviewed", value: stats.resumeAccepted, fill: "#6366F1" },
-      { name: "Screening Round Selected", value: stats.screeningSelected, fill: "#14B8A6" },
-      { name: "L1 Round Selected", value: stats.l1Selected, fill: "#3B82F6" },
-      { name: "L2 Round Selected", value: stats.l2Selected, fill: "#F59E0B" },
-      { name: "HR Round Selected", value: stats.hrSelected, fill: "#EC4899" },
-      { name: "Offer Accepted", value: stats.offerReleasedFunnel, fill: "#8B5CF6" },
+      { name: "Resume Reviewed", value: stats.funnelResumeReviewed, fill: "#6366F1" },
+      { name: "Screening Round Selected", value: stats.funnelScreeningSelected, fill: "#14B8A6" },
+      { name: "L1 Round Selected", value: stats.funnelL1Selected, fill: "#3B82F6" },
+      { name: "L2 Round Selected", value: stats.funnelL2Selected, fill: "#F59E0B" },
+      { name: "HR Round Selected", value: stats.funnelHrSelected, fill: "#EC4899" },
+      { name: "Documents Verified", value: stats.funnelDocsVerified, fill: "#06B6D4" },
+      { name: "Offer Accepted", value: stats.funnelOfferAccepted, fill: "#8B5CF6" },
+      { name: "Joined", value: stats.funnelJoined, fill: "#10B981" },
     ].filter(d => d.value > 0);
   }, [stats, filterStage, filtered]);
 
@@ -622,7 +645,7 @@ export default function HRDashboard() {
   const recent = filtered.slice(0, 5);
 
 
-  // ── Upcoming interviews (next 3 days) ────────────────────────────────────
+  // ── Upcoming interviews (next 6 days) ────────────────────────────────────
   const upcoming = useMemo(() => {
     const list: any[] = [];
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -692,28 +715,28 @@ export default function HRDashboard() {
         <div className="flex flex-col sm:flex-row gap-3 items-end">
           <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
             {/* Project filter */}
-<div className="space-y-1.5">
-  <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 h-4">
-    <Briefcase className="h-3 w-3" /> Project
-  </label>
-  <Select value={filterProject} onValueChange={setFilterProject}>
-    <SelectTrigger className="h-10 text-sm rounded-lg">
-      <SelectValue placeholder="All Projects" />
-    </SelectTrigger>
-    <SelectContent>
-      <SelectItem value="all">All Projects</SelectItem>
-      {projects.length > 0 ? (
-        projects.map(p => (
-          <SelectItem key={p} value={p}>{p}</SelectItem>
-        ))
-      ) : (
-        <div className="px-2 py-1.5 text-xs text-muted-foreground">
-          No Projects Available
-        </div>
-      )}
-    </SelectContent>
-  </Select>
-</div>
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider flex items-center gap-1 h-4">
+                <Briefcase className="h-3 w-3" /> Project
+              </label>
+              <Select value={filterProject} onValueChange={setFilterProject}>
+                <SelectTrigger className="h-10 text-sm rounded-lg">
+                  <SelectValue placeholder="All Projects" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Projects</SelectItem>
+                  {projects.length > 0 ? (
+                    projects.map(p => (
+                      <SelectItem key={p} value={p}>{p}</SelectItem>
+                    ))
+                  ) : (
+                    <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                      No Projects Available
+                    </div>
+                  )}
+                </SelectContent>
+              </Select>
+            </div>
 
 
             {/* Designation filter */}
@@ -764,9 +787,6 @@ export default function HRDashboard() {
             </Button>
           )}
         </div>
-
-
-
       </div>
 
 
@@ -784,7 +804,7 @@ export default function HRDashboard() {
             href={buildCandidateLink(undefined, undefined, "Rejected")}
             description="Did not proceed"
           />
-          <StatCard title="Hired" value={stats.hired} icon={UserCheck} accent="bg-emerald-500" href={buildCandidateLink(undefined, undefined, "Completed")} description="Offer accepted" />
+          <StatCard title="Hired" value={stats.hired} icon={UserCheck} accent="bg-emerald-500" href={buildCandidateLink(undefined, undefined, "Completed")} description="Candidate joined" />
         </div>
       </div>
 
@@ -928,7 +948,7 @@ export default function HRDashboard() {
         <Card className="shadow-sm border">
           <CardContent className="p-5">
             <div className="overflow-x-auto">
-              <div className="grid grid-cols-6 gap-4 min-w-[840px]">
+              <div className="grid grid-cols-8 gap-3 min-w-[1200px]">
                 <StageCol title="AI Resume Review" accent="bg-blue-500" items={[
                   { label: "Rejected", count: stats.resumeRejected, dot: "bg-rose-500", href: buildCandidateLink("resume", "rejected") },
                   { label: "On Hold", count: stats.resumeOnHold, dot: "bg-amber-400", href: buildCandidateLink("resume", "on hold") },
@@ -936,10 +956,13 @@ export default function HRDashboard() {
                 ]} />
                 <StageCol title="AI Screening" accent="bg-emerald-500" items={[
                   { label: "Scheduled", count: stats.screeningScheduled, dot: "bg-cyan-400", href: buildCandidateLink("screening", "scheduled") },
-                  { label: "Rejected", count: stats.screeningRejected, dot: "bg-rose-400", href: buildCandidateLink("screening", "rejected") },
-                  { label: "On Hold", count: stats.screeningOnHold, dot: "bg-amber-400", href: buildCandidateLink("screening", "on hold") },
+                  { label: "In Progress", count: stats.screeningInProgress, dot: "bg-blue-400", href: buildCandidateLink("screening", "in progress") },
+                  { label: "Interview Submitted", count: stats.screeningSubmitted, dot: "bg-purple-500", href: buildCandidateLink("screening", "interview submitted") },
+                  { label: "Needs Manual Review", count: stats.screeningNeedsReview, dot: "bg-orange-500", href: buildCandidateLink("screening", "needs manual review") },
+                  { label: "Rescheduled", count: stats.screeningRescheduled, dot: "bg-orange-400", href: buildCandidateLink("screening", "rescheduled") },
                   { label: "Expired", count: stats.screeningExpired, dot: "bg-stone-400", href: buildCandidateLink("screening", "expired") },
-                  { label: "Rescheduled", count: stats.screeningRescheduled, dot: "bg-orange-400", href: buildCandidateLink("screening", "Rescheduled") },
+                  { label: "On Hold", count: stats.screeningOnHold, dot: "bg-amber-400", href: buildCandidateLink("screening", "on hold") },
+                  { label: "Rejected", count: stats.screeningRejected, dot: "bg-rose-400", href: buildCandidateLink("screening", "rejected") },
                 ]} />
                 <StageCol title="L1 Interview" accent="bg-violet-500" items={[
                   { label: "Scheduled", count: stats.l1Scheduled, dot: "bg-blue-400", href: buildCandidateLink("l1", "scheduled") },
@@ -959,12 +982,26 @@ export default function HRDashboard() {
                   { label: "On Hold", count: stats.hrOnHold, dot: "bg-amber-400", href: buildCandidateLink("hr", "on hold") },
                   { label: "Pending", count: stats.hrPending, dot: "bg-slate-300", href: buildCandidateLink("hr", "pending") },
                 ]} />
+                <StageCol title="Doc Verification" accent="bg-cyan-500" items={[
+                  { label: "Pending", count: stats.docPending, dot: "bg-slate-300", href: buildCandidateLink("document", "pending") },
+                  { label: "Uploaded", count: stats.docUploaded, dot: "bg-blue-400", href: buildCandidateLink("document", "uploaded") },
+                  { label: "Rejected", count: stats.docRejected, dot: "bg-rose-500", href: buildCandidateLink("document", "rejected") },
+                  { label: "On Hold", count: stats.docOnHold, dot: "bg-amber-400", href: buildCandidateLink("document", "on hold") },
+                ]} />
                 <StageCol title="Offer Stage" accent="bg-teal-500" items={[
+                  { label: "Awaiting Approval", count: stats.offerAwaitingApproval, dot: "bg-slate-400", href: buildCandidateLink("offer", "locked") },
+                  { label: "Pending", count: stats.offerPending, dot: "bg-slate-300", href: buildCandidateLink("offer", "pending") },
                   { label: "Released", count: stats.offerReleased, dot: "bg-purple-500", href: buildCandidateLink("offer", "released") },
                   { label: "Accepted", count: stats.offerAccepted, dot: "bg-emerald-500", href: buildCandidateLink("offer", "accepted") },
                   { label: "Rejected", count: stats.offerRejected, dot: "bg-rose-500", href: buildCandidateLink("offer", "rejected") },
                   { label: "On Hold", count: stats.offerOnHold, dot: "bg-amber-400", href: buildCandidateLink("offer", "on hold") },
-                  { label: "Pending", count: stats.offerPending, dot: "bg-slate-300", href: buildCandidateLink("offer", "pending") },
+                ]} />
+                <StageCol title="Onboarding" accent="bg-indigo-500" items={[
+                  { label: "Pending", count: stats.onboardingPending, dot: "bg-slate-300", href: buildCandidateLink("onboarding", "pending") },
+                  { label: "In Progress", count: stats.onboardingInProgress, dot: "bg-blue-400", href: buildCandidateLink("onboarding", "in progress") },
+                  { label: "Joined", count: stats.onboardingJoined, dot: "bg-emerald-500", href: buildCandidateLink("onboarding", "joined") },
+                  { label: "Not Joined", count: stats.onboardingNotJoined, dot: "bg-rose-500", href: buildCandidateLink("onboarding", "not joined") },
+                  { label: "On Hold", count: stats.onboardingOnHold, dot: "bg-amber-400", href: buildCandidateLink("onboarding", "on hold") },
                 ]} />
               </div>
             </div>

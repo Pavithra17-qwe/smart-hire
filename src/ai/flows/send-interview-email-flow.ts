@@ -6,6 +6,7 @@ import { z } from 'genkit';
 import { adminDb } from '@/lib/firebaseAdmin';        // ✅ Admin SDK only
 import { FieldValue } from 'firebase-admin/firestore'; // ✅ Admin SDK only
 import nodemailer from 'nodemailer';
+import { DOCUMENT_REQUIREMENTS } from '@/lib/documentRequirements';
 
 
 // ─────────────────────────────────────────────
@@ -40,6 +41,9 @@ const SendInterviewEmailInputSchema = z.object({
     'panel_feedback_submitted',
     'screening_reschedule_confirmed',
     'interview_rescheduled_invite',
+    'document_upload_invite',
+    'documents_submitted',
+    'document_reupload_request',
   ]).optional(),
 
 
@@ -67,6 +71,15 @@ export async function sendInterviewEmail(
 // HELPERS
 // ─────────────────────────────────────────────
 
+// Escapes user-supplied text (e.g. HR notes) before putting it in HTML emails
+function escapeHtml(value: string): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function buildFromField(senderRole?: string): string {
   const smtpUser = process.env.SMTP_FROM || process.env.SMTP_USER || '';
@@ -80,6 +93,12 @@ function buildFromField(senderRole?: string): string {
 function getSubject(input: SendInterviewEmailInput): string {
   if (input.emailType === 'interview_rescheduled_invite') {
     return `Interview Rescheduled – Updated Interview Details for ${input.jobRole} Position`;
+  }
+  if (input.emailType === 'document_upload_invite') {
+    return `Congratulations ${input.candidateName} – Complete Your Document Verification`;
+  }
+  if (input.emailType === 'document_reupload_request') {
+    return `Action Required – Please Re-upload Your Documents, ${input.candidateName}`;
   }
   //return `Candidate Update – ${input.candidateName} (${input.jobRole})`;
   return `Candidate Update – ${input.candidateName}`;
@@ -194,7 +213,7 @@ The SmartHire Team`;
             ? `
 
 ⚠ Important: You may reschedule your Screening Round interview only once
-and only within 2 days of receiving this email. After rescheduling once,. After rescheduling once,
+and only within 2 days of receiving this email. After rescheduling once,
 this option will be permanently disabled.
 
 Reschedule your interview: ${baseUrl}/interview/reschedule/${rescheduleToken}
@@ -413,6 +432,67 @@ The SmartHire Team`;
     }
 
 
+    case 'document_upload_invite': {
+      const docList = DOCUMENT_REQUIREMENTS.map(d => `  • ${d.label}`).join('\n');
+      const hrNote = interviewFeedback ? `\nNote from HR :\n  ${interviewFeedback}\n` : '';
+      return `Hi ${candidateName},
+
+Congratulations! 🎉 You have successfully cleared all interview rounds for the ${jobRole} position.
+
+To move forward with your offer, please complete document verification using your secure link:
+
+${interviewLink}
+${hrNote}
+Documents to keep ready (PDF, JPG or PNG, max 5 MB each):
+${docList}
+
+IMPORTANT:
+  • This link is personal to you — please do not share it
+  • It is valid for 7 days and can be submitted only once
+  • You will also be asked for personal, educational, bank and address details
+
+Best regards,
+The SmartHire Team`;
+    }
+
+
+    case 'document_reupload_request':
+      return `Hi ${candidateName},
+
+Thank you for submitting your documents for the ${jobRole} position.
+
+Our HR team has reviewed them and needs you to re-upload the following:
+
+${interviewFeedback}
+
+Please upload the corrected documents using your secure link:
+
+${interviewLink}
+
+IMPORTANT:
+  • Upload clear, complete and readable copies (PDF, JPG or PNG, max 5 MB each)
+  • Your other documents and details are saved — you only need to replace the documents listed above
+  • This link is personal to you and valid for 7 days
+
+Best regards,
+The SmartHire Team`;
+
+
+    case 'documents_submitted':
+      return `Hi,
+
+This is an update for the following candidate.
+
+UPDATE : 📎 Candidate Documents Submitted
+${candidateBlock}
+
+The candidate has submitted their details and documents for verification.
+Review them here: ${baseUrl}/candidates/${input.candidateId}
+
+Best regards,
+The SmartHire Team`;
+
+
     default:
       return `Hi,
 
@@ -440,6 +520,53 @@ function getEmailHtml(input: SendInterviewEmailInput): string | null {
     l1RescheduleUsed,
     rescheduleToken,
   } = input;
+
+  // ── Document upload invite (must come BEFORE the early-return guard below) ──
+  if (emailType === 'document_upload_invite') {
+    const btn = `display:inline-block;padding:12px 28px;border-radius:8px;font-weight:700;font-size:15px;text-decoration:none;background:#7C3AED;color:#ffffff;`;
+    const items = DOCUMENT_REQUIREMENTS.map(d => `<li>${d.label}</li>`).join('');
+    const note = input.interviewFeedback
+      ? `<div style="background:#FFFBEB;border:1px solid #FCD34D;border-radius:8px;padding:12px 16px;margin:16px 0;font-size:13px;color:#92400E;"><strong>Note from HR:</strong><br/>${escapeHtml(input.interviewFeedback)}</div>`
+      : '';
+    return `
+    <div style="font-family:Segoe UI, Arial, sans-serif; color:#111827; max-width:560px;">
+      <p>Hi ${candidateName},</p>
+      <p>🎉 <strong>Congratulations!</strong> You have successfully cleared all interview rounds for the <strong>${jobRole}</strong> position.</p>
+      <p>To move forward with your offer, please complete document verification using your secure link:</p>
+      <p style="margin:24px 0;"><a href="${input.interviewLink}" style="${btn}">Upload Documents</a></p>
+      ${note}
+      <p style="font-size:13px;color:#374151;"><strong>Documents to keep ready</strong> (PDF, JPG or PNG, max 5 MB each):</p>
+      <ul style="font-size:13px;color:#374151;line-height:1.7;">${items}</ul>
+      <p style="font-size:13px;color:#374151;"><strong>Important</strong></p>
+      <ul style="font-size:13px;color:#374151;line-height:1.7;">
+        <li>This link is personal to you — please do not share it</li>
+        <li>It is valid for 7 days and can be submitted only once</li>
+        <li>You will also be asked for personal, educational, bank and address details</li>
+      </ul>
+      <p>Best regards,<br/>The SmartHire Team</p>
+    </div>`;
+  }
+
+  // ── Document re-upload request (from the Document Verification & BGC module) ──
+  if (emailType === 'document_reupload_request') {
+    const btn = `display:inline-block;padding:12px 28px;border-radius:8px;font-weight:700;font-size:15px;text-decoration:none;background:#7C3AED;color:#ffffff;`;
+    const reasons = escapeHtml(input.interviewFeedback || '').replace(/\n/g, '<br/>');
+    return `
+    <div style="font-family:Segoe UI, Arial, sans-serif; color:#111827; max-width:560px;">
+      <p>Hi ${escapeHtml(candidateName)},</p>
+      <p>Thank you for submitting your documents for the <strong>${escapeHtml(jobRole)}</strong> position.</p>
+      <p>Our HR team has reviewed them and needs you to re-upload the following:</p>
+      <div style="background:#FEF2F2;border:1px solid #FECACA;border-radius:8px;padding:12px 16px;margin:16px 0;font-size:13px;color:#991B1B;line-height:1.7;">${reasons}</div>
+      <p style="margin:24px 0;"><a href="${input.interviewLink}" style="${btn}">Re-upload Documents</a></p>
+      <p style="font-size:13px;color:#374151;"><strong>Important</strong></p>
+      <ul style="font-size:13px;color:#374151;line-height:1.7;">
+        <li>Upload clear, complete and readable copies (PDF, JPG or PNG, max 5 MB each)</li>
+        <li>Your other documents and details are saved — you only need to replace the documents listed above</li>
+        <li>This link is personal to you and valid for 7 days</li>
+      </ul>
+      <p>Best regards,<br/>The SmartHire Team</p>
+    </div>`;
+  }
 
   if (emailType !== 'interview_scheduled' && emailType !== 'interview_rescheduled_invite') return null;
 

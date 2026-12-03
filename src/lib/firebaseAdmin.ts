@@ -30,6 +30,12 @@ const adminApp =
     'admin'
   );
 
-export const adminDb      = getFirestore(adminApp);
-export const adminAuth    = getAuth(adminApp);
+
+export const adminDb = getFirestore(adminApp);
+export const adminAuth = getAuth(adminApp);
 export const adminStorage = getStorage(adminApp);
+
+export const adminBucket = adminStorage.bucket(
+  process.env.FIREBASE_STORAGE_BUCKET ||
+  process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET
+);

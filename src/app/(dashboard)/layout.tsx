@@ -91,12 +91,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     const currentArea  = pathname.split("/")[1];
     const sharedAreas  = ["candidates", "change-password"];
     const isHrOnAdminJR = role === "hr" && pathname.startsWith("/admin/job-requisitions");
+    const isDocVerification = (role === "hr" || role === "admin") && currentArea === "document-verification";
 
     if (
       role &&
       !sharedAreas.includes(currentArea) &&
       currentArea !== roleAreaMap[role] &&
-      !isHrOnAdminJR
+      !isHrOnAdminJR &&
+      !isDocVerification
     ) {
       router.replace(`/${roleAreaMap[role]}/dashboard`);
     }
@@ -120,12 +122,14 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const currentArea  = pathname.split("/")[1];
   const sharedAreas  = ["candidates", "change-password"];
   const isHrOnAdminJR = role === "hr" && pathname.startsWith("/admin/job-requisitions");
+  const isDocVerification = (role === "hr" || role === "admin") && currentArea === "document-verification";
 
   if (
     role &&
     !sharedAreas.includes(currentArea) &&
     currentArea !== roleAreaMap[role] &&
-    !isHrOnAdminJR
+    !isHrOnAdminJR &&
+    !isDocVerification
   ) {
     return null;
   }

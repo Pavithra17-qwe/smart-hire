@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { getScreeningDisplayStatus } from '@/lib/screeningStatus';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
@@ -36,11 +37,13 @@ const StageStatusBadge = ({ status }: { status: Status }) => {
     const normalized = displayStatus.toLowerCase();
 
     let color = "!bg-gray-100 !text-gray-700";
-    if (normalized === "rejected") color = "!bg-red-100 !text-red-700";
-    else if (["accepted", "selected", "completed", "joined"].includes(normalized)) color = "!bg-green-100 !text-green-700";
-    else if (normalized === "scheduled") color = "!bg-blue-100 !text-blue-700";
+    if (["rejected", "not joined"].includes(normalized)) color = "!bg-red-100 !text-red-700";
+    else if (["accepted", "selected", "completed", "joined", "verified"].includes(normalized)) color = "!bg-green-100 !text-green-700";
+    else if (["scheduled", "uploaded"].includes(normalized)) color = "!bg-blue-100 !text-blue-700";
     else if (normalized === "released") color = "!bg-orange-100 !text-orange-700";
-    else if (normalized === "in progress") color = "!bg-purple-100 !text-purple-700";
+else if (normalized === "interview submitted") color = "!bg-purple-100 !text-purple-700";
+else if (normalized === "needs manual review") color = "!bg-orange-100 !text-orange-700";
+else if (normalized === "in progress") color = "!bg-purple-100 !text-purple-700";
     else if (normalized === "locked") color = "!bg-gray-100 !text-gray-500";
     else if (normalized === "on hold") color = "!bg-amber-100 !text-amber-700";
 
@@ -52,18 +55,44 @@ const FINAL_STATUSES = ['In Progress', 'Completed', 'Rejected'];
 const STAGE_OPTIONS = {
     resumeReview: ['Pending', 'Accepted', 'Rejected', 'On Hold'],
     ScreeningStatus: ['Pending', 'Selected', 'Rejected', 'On Hold'],
-    // ↓ NEW: Screening Status filter options
-    screening: ['Selected', 'Rejected', 'Scheduled', 'Rescheduled', 'On Hold'],
+    // Screening Status filter options
+    screening: [
+        'Selected',
+        'Rejected',
+        'Scheduled',
+        'Rescheduled',
+        'In Progress',
+        'Interview Submitted',
+        'Needs Manual Review',
+        'On Hold',
+        'Expired'
+    ],
     l1: ['Pending', 'Scheduled', 'Selected', 'Rejected', 'On Hold'],
     l2: ['Pending', 'Scheduled', 'Selected', 'Rejected', 'On Hold'],
     hr: ['Pending', 'Scheduled', 'Selected', 'Rejected', 'On Hold'],
+    // NEW: Document Verification options (reads documentStatus)
+    document: ['Locked', 'Pending', 'Uploaded', 'Verified', 'Rejected', 'On Hold'],
     offer: ['Pending', 'Released', 'Accepted', 'Rejected', 'On Hold'],
+    // NEW: Onboarding options (reads onboardingStatus)
+    onboarding: ['Locked', 'Pending', 'In Progress', 'Joined', 'Not Joined', 'On Hold'],
 };
 
 const INITIAL_FILTERS = {
     name: '', role: '', status: '', project: '',
+    fromDate: '', toDate: '',   // yyyy-mm-dd, matched against the candidate's createdDate
     resumeReview: '', screening: '',
-    l1: '', l2: '', hr: '', offer: '',
+    l1: '', l2: '', hr: '', document: '', offer: '', onboarding: '',
+};
+
+// Firestore Timestamp / Date / string → local "yyyy-mm-dd" ('' when missing or invalid)
+const toLocalISODate = (v: any): string => {
+    const d: Date | null =
+        v?.toDate ? v.toDate()
+        : typeof v?.seconds === 'number' ? new Date(v.seconds * 1000)
+        : v ? new Date(v)
+        : null;
+    if (!d || isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
 // Maps URL stage param → candidate field name
@@ -73,7 +102,9 @@ const STAGE_FIELD_MAP: Record<string, string> = {
     l1: "l2Status",
     l2: "l2ManagerStatus",
     hr: "hrStatus",
+    document: "documentStatus",
     offer: "offerStatus",
+    onboarding: "onboardingStatus",
     final: "finalStatus",
 };
 export default function CandidateHistoryPage() {
@@ -169,7 +200,11 @@ export default function CandidateHistoryPage() {
     };
 
     const clearStageFilters = () => {
-        setFilters(prev => ({ ...prev, resumeReview: '', screening: '', l1: '', l2: '', hr: '', offer: '' }));
+        setFilters(prev => ({
+            ...prev,
+            resumeReview: '', screening: '', l1: '', l2: '', hr: '',
+            document: '', offer: '', onboarding: '',
+        }));
         setPage(0);
     };
 
@@ -232,25 +267,24 @@ export default function CandidateHistoryPage() {
         }
 
         // ── PRIORITY 2: active filter ─────────────────────────────────────────
-       // ── PRIORITY 2: active filter ─────────────────────────────────────────
-if (isActiveFilter) {
-    return candidates.filter(c => {
-        const final = (c.finalStatus ?? "").toLowerCase();
-        const activeMatch = final !== "completed" && final !== "rejected";
+        if (isActiveFilter) {
+            return candidates.filter(c => {
+                const final = (c.finalStatus ?? "").toLowerCase();
+                const activeMatch = final !== "completed" && final !== "rejected";
 
-        let urlProjectMatch = true;
-        if (urlProject) {
-            urlProjectMatch = jobRequisitions[c.jobRequisitionId ?? ""] === urlProject;
+                let urlProjectMatch = true;
+                if (urlProject) {
+                    urlProjectMatch = jobRequisitions[c.jobRequisitionId ?? ""] === urlProject;
+                }
+
+                let urlRoleMatch = true;
+                if (urlRole) {
+                    urlRoleMatch = (c.candidateDesignation ?? "").toLowerCase() === urlRole.toLowerCase();
+                }
+
+                return activeMatch && urlProjectMatch && urlRoleMatch;
+            });
         }
-
-        let urlRoleMatch = true;
-        if (urlRole) {
-            urlRoleMatch = (c.candidateDesignation ?? "").toLowerCase() === urlRole.toLowerCase();
-        }
-
-        return activeMatch && urlProjectMatch && urlRoleMatch;
-    });
-}
 
         // ── Sort newest first ─────────────────────────────────────────────────
         const sorted = [...candidates].sort((a, b) => {
@@ -278,12 +312,12 @@ if (isActiveFilter) {
                 !filters.resumeReview ||
                 (candidate.resumeReviewStatus ?? 'Pending').toLowerCase() === filters.resumeReview.toLowerCase();
 
-            // ── NEW: Screening Status filter — reads from l1Status ────────────
+            // ── Screening Status filter — reads from l1Status ─────────────────
             const screeningMatch =
-                !filters.screening ||
-                (candidate.l1Status ?? 'Pending').toLowerCase() === filters.screening.toLowerCase();
+            !filters.screening ||
+            getScreeningDisplayStatus(candidate).toLowerCase() === filters.screening.toLowerCase();
 
-            // ── L1 filter now reads from l2Status (shifted) ───────────────────
+            // ── L1 filter reads from l2Status (shifted) ───────────────────────
             const l1Match =
                 !filters.l1 ||
                 (candidate.l2Status ?? 'Pending').toLowerCase() === filters.l1.toLowerCase();
@@ -299,17 +333,48 @@ if (isActiveFilter) {
             const offerMatch =
                 !filters.offer ||
                 (candidate.offerStatus ?? 'Pending').toLowerCase() === filters.offer.toLowerCase();
+
+            // ── NEW: Document Verification filter — reads documentStatus ──────
+            const documentMatch =
+                !filters.document ||
+                ((candidate as any).documentStatus ?? 'Locked').toLowerCase() === filters.document.toLowerCase();
+
+            // ── NEW: Onboarding filter — reads onboardingStatus ───────────────
+            const onboardingMatch =
+                !filters.onboarding ||
+                ((candidate as any).onboardingStatus ?? 'Locked').toLowerCase() === filters.onboarding.toLowerCase();
+
             const projectMatch =
                 !filters.project ||
                 jobRequisitions[candidate.jobRequisitionId ?? ""] === filters.project;
+
+            // ── Created date range (From / To, both inclusive) ────────────────
+            let dateMatch = true;
+            if (filters.fromDate || filters.toDate) {
+                const created = toLocalISODate((candidate as any).createdDate);
+                dateMatch =
+                    !!created &&
+                    (!filters.fromDate || created >= filters.fromDate) &&
+                    (!filters.toDate || created <= filters.toDate);
+            }
 
             // ── URL stage+status filter ───────────────────────────────────────
             let stageStatusMatch = true;
             if (urlStage !== "all" && urlStatus !== "all") {
                 const field = STAGE_FIELD_MAP[urlStage];
+
                 if (field) {
+                    const fallback = (field === 'documentStatus' || field === 'onboardingStatus')
+                        ? 'Locked'
+                        : 'Pending';
+                
+                    const actualStatus =
+                        urlStage === 'screening'
+                            ? getScreeningDisplayStatus(candidate)
+                            : ((candidate as any)[field] ?? fallback);
+                
                     stageStatusMatch =
-                        (candidate[field] ?? "Pending").toLowerCase() === urlStatus.toLowerCase();
+                        String(actualStatus).toLowerCase() === urlStatus.toLowerCase();
                 }
             } else if (urlStage === "all" && urlStatus !== "all") {
                 stageStatusMatch =
@@ -335,7 +400,7 @@ if (isActiveFilter) {
                 urlRoleMatch = (candidate.candidateDesignation ?? "").toLowerCase() === urlRole.toLowerCase();
             }
 
-            // ── URL final status filter (Rejected/Hired cards) ──────────────────
+            // ── URL final status filter (Rejected/Hired cards) ────────────────
             let urlFinalStatusMatch = true;
             if (urlFinalStatus) {
                 urlFinalStatusMatch = (candidate.finalStatus ?? "").toLowerCase() === urlFinalStatus.toLowerCase();
@@ -352,12 +417,15 @@ if (isActiveFilter) {
                 roleMatch &&
                 statusMatch &&
                 projectMatch &&
+                dateMatch &&
                 rrMatch &&
                 screeningMatch &&
                 l1Match &&
                 l2Match &&
                 hrMatch &&
+                documentMatch &&
                 offerMatch &&
+                onboardingMatch &&
                 stageStatusMatch &&
                 panelMatch &&
                 uploaderMatch &&
@@ -392,7 +460,10 @@ if (isActiveFilter) {
     };
 
     const isFiltered = Object.values(filters).some(v => v !== '');
-    const isStageFiltered = [filters.resumeReview, filters.screening, filters.l1, filters.l2, filters.hr, filters.offer].some(v => v !== '');
+    const isStageFiltered = [
+        filters.resumeReview, filters.screening, filters.l1, filters.l2,
+        filters.hr, filters.document, filters.offer, filters.onboarding,
+    ].some(v => v !== '');
 
     const urlFilterLabel = useMemo(() => {
         if (urlIds !== null) return `Showing ${urlIds.size} candidate${urlIds.size !== 1 ? 's' : ''} from dashboard filter`;
@@ -441,7 +512,7 @@ if (isActiveFilter) {
             {/* Main Filters */}
             <Card>
                 <CardContent className="p-4 space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4 items-end">
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-4 items-end">
                         <div className="space-y-1">
                             <Label htmlFor="filter-name">Candidate Name</Label>
                             <Input
@@ -464,7 +535,7 @@ if (isActiveFilter) {
                             </Select>
                         </div>
 
-                        {/* ── NEW: Project filter — between Role and Final Status ── */}
+                        {/* Project filter — between Role and Final Status */}
                         <div className="space-y-1">
                             <Label htmlFor="filter-project">Project</Label>
                             <Select value={filters.project} onValueChange={value => handleFilterChange('project', value)}>
@@ -487,6 +558,37 @@ if (isActiveFilter) {
                                     ))}
                                 </SelectContent>
                             </Select>
+                        </div>
+
+                        {/* Created date range */}
+                        <div className="space-y-1 relative">
+                            <Label htmlFor="filter-from">From</Label>
+                            <div className="relative">
+                                <Input
+                                    id="filter-from"
+                                    type="date"
+                                    className="relative"
+                                    value={filters.fromDate}
+                                    max={filters.toDate || undefined}
+                                    onClick={e => e.currentTarget.showPicker?.()}
+                                    onChange={e => handleFilterChange('fromDate', e.target.value)}
+                                />
+                            </div>
+                        </div>
+
+                        <div className="space-y-1 relative">
+                            <Label htmlFor="filter-to">To</Label>
+                            <div className="relative">
+                                <Input
+                                    id="filter-to"
+                                    type="date"
+                                    className="relative"
+                                    value={filters.toDate}
+                                    min={filters.fromDate || undefined}
+                                    onClick={e => e.currentTarget.showPicker?.()}
+                                    onChange={e => handleFilterChange('toDate', e.target.value)}
+                                />
+                            </div>
                         </div>
 
                         <div className="flex h-full items-end gap-2">
@@ -520,8 +622,8 @@ if (isActiveFilter) {
                                 <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide mb-3">
                                     Stage-Level Filters
                                 </p>
-                                {/* ↓ Now 7 columns: Resume Review + Screening (NEW) + L1–L2–HR–Offer + Clear */}
-                                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-4 items-end">
+                                {/* 9 columns on xl: Resume, Screening, L1, L2, HR, Document, Offer, Onboarding + Clear */}
+                                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 xl:grid-cols-9 gap-4 items-end">
                                     <div className="space-y-1">
                                         <Label>Resume Review</Label>
                                         <Select value={filters.resumeReview} onValueChange={v => handleFilterChange('resumeReview', v)}>
@@ -534,7 +636,7 @@ if (isActiveFilter) {
                                         </Select>
                                     </div>
 
-                                    {/* ── NEW: Screening Status filter — immediately after Resume Review ── */}
+                                    {/* Screening Status filter — immediately after Resume Review */}
                                     <div className="space-y-1">
                                         <Label>Screening Status</Label>
                                         <Select value={filters.screening} onValueChange={v => handleFilterChange('screening', v)}>
@@ -580,6 +682,20 @@ if (isActiveFilter) {
                                             </SelectContent>
                                         </Select>
                                     </div>
+
+                                    {/* NEW: Document Verification filter — after HR Status */}
+                                    <div className="space-y-1">
+                                        <Label>Document Verification</Label>
+                                        <Select value={filters.document} onValueChange={v => handleFilterChange('document', v)}>
+                                            <SelectTrigger><SelectValue placeholder="Any" /></SelectTrigger>
+                                            <SelectContent>
+                                                {STAGE_OPTIONS.document.map(s => (
+                                                    <SelectItem key={s} value={s}>{s}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+
                                     <div className="space-y-1">
                                         <Label>Offer Status</Label>
                                         <Select value={filters.offer} onValueChange={v => handleFilterChange('offer', v)}>
@@ -591,6 +707,20 @@ if (isActiveFilter) {
                                             </SelectContent>
                                         </Select>
                                     </div>
+
+                                    {/* NEW: Onboarding filter — after Offer Status */}
+                                    <div className="space-y-1">
+                                        <Label>Onboarding</Label>
+                                        <Select value={filters.onboarding} onValueChange={v => handleFilterChange('onboarding', v)}>
+                                            <SelectTrigger><SelectValue placeholder="Any" /></SelectTrigger>
+                                            <SelectContent>
+                                                {STAGE_OPTIONS.onboarding.map(s => (
+                                                    <SelectItem key={s} value={s}>{s}</SelectItem>
+                                                ))}
+                                            </SelectContent>
+                                        </Select>
+                                    </div>
+
                                     <div className="flex h-full items-end">
                                         {isStageFiltered && (
                                             <Button variant="ghost" size="sm" onClick={clearStageFilters} className="w-full">
@@ -614,14 +744,16 @@ if (isActiveFilter) {
                                 <TableHead className="w-[280px]">Candidate</TableHead>
                                 <TableHead>Project</TableHead>
                                 <TableHead>Resume Review</TableHead>
-                                {/* ── NEW column ── */}
                                 <TableHead>Screening Status</TableHead>
                                 <TableHead>L1 Status</TableHead>
                                 <TableHead>L2 Status</TableHead>
                                 <TableHead>HR Status</TableHead>
+                                {/* NEW */}
+                                <TableHead>Document Verification</TableHead>
                                 <TableHead>Offer Status</TableHead>
+                                {/* NEW */}
+                                <TableHead>Onboarding</TableHead>
                                 <TableHead>Final Status</TableHead>
-                                {/* ── NEW: Actions column ── */}
                                 <TableHead className="text-right">Actions</TableHead>
                             </TableRow>
                         </TableHeader>
@@ -630,13 +762,13 @@ if (isActiveFilter) {
                                 <CandidateSkeleton />
                             ) : error ? (
                                 <TableRow>
-                                    <TableCell colSpan={10} className="h-60 text-center text-red-500">
+                                    <TableCell colSpan={12} className="h-60 text-center text-red-500">
                                         {(error as Error).message}
                                     </TableCell>
                                 </TableRow>
                             ) : paginatedCandidates.length === 0 ? (
                                 <TableRow>
-                                    <TableCell colSpan={10} className="h-60 text-center text-gray-500">
+                                    <TableCell colSpan={12} className="h-60 text-center text-gray-500">
                                         <Search className="mx-auto h-12 w-12 text-gray-300" />
                                         <p className="mt-3 font-medium">No candidates found</p>
                                         <p className="mt-1 text-sm text-gray-400">
@@ -668,11 +800,12 @@ if (isActiveFilter) {
                                         <TableCell className="align-top">
                                             <StageStatusBadge status={candidate.resumeReviewStatus} />
                                         </TableCell>
-                                        {/* ── NEW: Screening Status reads from l1Status ── */}
-                                        <TableCell className="align-top">
-                                            <StageStatusBadge status={candidate.l1Status} />
-                                        </TableCell>
-                                        {/* ── L1 Status now reads from l2Status ── */}
+                                        {/* Screening Status reads from l1Status */}
+                                       {/* Screening Status: displays derived interview status */}
+<TableCell className="align-top">
+    <StageStatusBadge status={getScreeningDisplayStatus(candidate)} />
+</TableCell>
+                                        {/* L1 Status reads from l2Status */}
                                         <TableCell className="align-top">
                                             <StageStatusBadge status={candidate.l2Status} />
                                         </TableCell>
@@ -682,13 +815,21 @@ if (isActiveFilter) {
                                         <TableCell className="align-top">
                                             <StageStatusBadge status={candidate.hrStatus} />
                                         </TableCell>
+                                        {/* NEW: Document Verification reads documentStatus */}
+                                        <TableCell className="align-top">
+                                            <StageStatusBadge status={(candidate as any).documentStatus ?? 'Locked'} />
+                                        </TableCell>
                                         <TableCell className="align-top">
                                             <StageStatusBadge status={candidate.offerStatus} />
+                                        </TableCell>
+                                        {/* NEW: Onboarding reads onboardingStatus */}
+                                        <TableCell className="align-top">
+                                            <StageStatusBadge status={(candidate as any).onboardingStatus ?? 'Locked'} />
                                         </TableCell>
                                         <TableCell className="align-top">
                                             {getFinalStatusBadge(candidate)}
                                         </TableCell>
-                                        {/* ── NEW: Delete action ── */}
+                                        {/* Delete action */}
                                         <TableCell className="align-top text-right">
                                             <Button
                                                 variant="ghost"
@@ -740,7 +881,7 @@ if (isActiveFilter) {
                 )}
             </div>
 
-            {/* ── NEW: Delete confirmation dialog ── */}
+            {/* Delete confirmation dialog */}
             <AlertDialog open={!!candidateToDelete} onOpenChange={(open) => !open && handleCancelDelete()}>
                 <AlertDialogContent>
                     <AlertDialogHeader>

@@ -1,5 +1,8 @@
 'use client';
-
+import { ref as storageRef, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { FileText, Upload, X } from 'lucide-react'; // add to existing lucide import
+import { storage } from '@/lib/firebase';
+import { CheckCircle2, Circle, Briefcase } from 'lucide-react'; // add to existing lucide import
 /**
  * ============================================================
  * EMAIL THREADING — HOW IT WORKS
@@ -97,6 +100,7 @@
 
 import React, { useState, useEffect, use } from 'react'
 import { useRouter } from 'next/navigation';
+import Link from 'next/link';
 import {
   doc, onSnapshot, updateDoc, addDoc, getDoc, getDocs,
   collection, Timestamp, query, where,
@@ -114,7 +118,11 @@ import { normalizeStatus } from '@/lib/normalizeStatus';
 import { sendInterviewEmail } from '@/ai/flows/send-interview-email-flow';
 import { AIInterviewStatusCard } from '@/components/AIInterviewStatus/AIInterviewStatusCard';
 import ExportInterviewButton from '@/components/ExportInterviewButton';
-
+import OfferApprovalModal, { type OfferApprovalForm } from '@/components/OfferApprovalModal';
+import OnboardingSetupModal, { type OnboardingSetupForm } from '@/components/OnboardingSetupModal';
+import { getScreeningDisplayStatus } from '@/lib/screeningStatus';
+import ReleaseOfferModal, { type ReleaseOfferForm } from '@/components/ReleaseOfferModal';
+import OfferApprovalProgress from '@/components/OfferApprovalProgress';
 // ─── TYPES ────────────────────────────────────────────────────────────────────
 type EmailType =
   | 'resume_accepted'
@@ -126,7 +134,9 @@ type EmailType =
   | 'offer_accepted'
   | 'offer_rejected'
   | 'panel_assigned'
-  | 'panel_feedback_submitted';
+  | 'panel_feedback_submitted'
+  | 'document_upload_invite'
+  | 'documents_submitted';
 
 type CandidateHistoryItem = {
   stage: string;
@@ -240,6 +250,7 @@ async function sendEmail(params: {
   threadMessageId: string;
   rescheduleToken?: string;
   l1RescheduleUsed?: boolean;
+  interviewLink?: string;
 }) {
   const email = params.toEmail?.trim();
   if (!email || !email.includes('@')) {
@@ -270,7 +281,7 @@ async function sendEmail(params: {
       emailType:         params.emailType as EmailType,
       candidateId:       params.candidateId,
       threadMessageId:   params.threadMessageId,
-      interviewLink:     '',
+      interviewLink:     params.interviewLink || '',
       rescheduleToken:   params.rescheduleToken || '',
       l1RescheduleUsed:  params.l1RescheduleUsed ?? false,
     });
@@ -714,16 +725,52 @@ const ReadOnlyNote: React.FC<{ msg: string }> = ({ msg }) => (
 );
 
 // ─── STAGE SHELL ──────────────────────────────────────────────────────────────
+const DERIVED_BADGES: Record<string, { bg: string; color: string; label: string }> = {
+  'Interview Submitted': {
+    bg: '#EDE9FE',
+    color: '#5B21B6',
+    label: 'Interview Submitted',
+  },
+  'Needs Manual Review': {
+    bg: '#FFEDD5',
+    color: '#C2410C',
+    label: '⚠ Needs Manual Review',
+  },
+  'In Progress': {
+    bg: '#DBEAFE',
+    color: '#1D4ED8',
+    label: 'In Progress',
+  },
+};
 const StageShell: React.FC<{ title: string; status: string; isLocked: boolean; children: React.ReactNode }> = ({ title, status, isLocked, children }) => {
-  const normalized = normalizeStatus(status as any);
-  const isActive   = !isLocked && ['Pending', 'Scheduled', 'Released'].includes(normalized.name);
+  const derived = DERIVED_BADGES[status];
+
+const normalized = derived
+  ? ({ name: 'Scheduled', color: '' } as any)
+  : normalizeStatus(status as any);
+
+const isActive = !isLocked &&
+  ['Pending', 'Scheduled', 'Released'].includes(normalized.name);
 
   // Map 'Expired' to a red badge manually since normalizeStatus may not know it
-  const displayBadge = status === 'On Hold'
-    ? <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', background: '#FEF3C7', color: '#92400E' }}>⏸ On Hold</span>
-    : status === 'Expired'
-    ? <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', background: '#FEE2E2', color: '#991B1B' }}>Expired</span>
-    : <Badge className={normalized.color}>{isLocked ? 'Locked' : normalized.name}</Badge>;
+  const displayBadge = derived
+  ? (
+      <span style={{
+        fontSize: '11px',
+        fontWeight: 700,
+        padding: '3px 10px',
+        borderRadius: '999px',
+        background: derived.bg,
+        color: derived.color
+      }}>
+        {derived.label}
+      </span>
+    )
+  : status === 'On Hold'
+  ? <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', background: '#FEF3C7', color: '#92400E' }}>⏸ On Hold</span>
+  : status === 'Expired'
+  ? <span style={{ fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', background: '#FEE2E2', color: '#991B1B' }}>Expired</span>
+  : <Badge className={normalized.color}>{isLocked ? 'Locked' : normalized.name}</Badge>;
   return (
     <div style={{
       borderRadius: '12px',
@@ -1638,6 +1685,10 @@ const InterviewStageCard: React.FC<{
   const panelNmKey  = `${prefix}PanelName`;
 
   const status        = (candidate as any)[statusKey]  || 'Locked';
+  const displayStatus =
+  stageKey === 'l1'
+    ? getScreeningDisplayStatus(candidate)
+    : status;
   const savedDate     = (candidate as any)[dateKey];
   const savedSlot     = (candidate as any)[slotKey];
   const savedNotes    = (candidate as any)[notesKey];
@@ -1716,7 +1767,7 @@ const InterviewStageCard: React.FC<{
   const nextStageLabel = stageKey === 'l1' ? 'L1 Technical Round' : stageKey === 'l2' ? 'L2 Manager' : 'HR Round';
 
   return (
-    <StageShell title={title} status={status} isLocked={isLocked}>
+    <StageShell title={title} status={displayStatus} isLocked={isLocked}>
       {showScheduleInfo && (
         <div style={{ border: '1.5px solid #E5E7EB', borderRadius: '12px', overflow: 'hidden', background: 'white' }}>
           <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -2373,7 +2424,7 @@ const HRRoundCard: React.FC<{
               setFbErr('');
               onAction('hold', { feedback: feedback.trim() });
             }} style={{ background: '#F59E0B', color: 'white', fontWeight: 'bold' }}>⏸ Hold</Button>
-            <Button variant="default"     onClick={() => handleDecide('select')}>✓ Move to Offer</Button>
+            <Button variant="default"     onClick={() => handleDecide('select')}>✓ Move to Document Verification</Button>
           </div>
         </>
       )}
@@ -2396,72 +2447,394 @@ const HRRoundCard: React.FC<{
   );
 };
 
-// ─── STAGE 5: OFFER STAGE ─────────────────────────────────────────────────────
-const OfferStageCard: React.FC<{
-  candidate: Candidate; role: UserRole | null;
+// ─── STAGE 5: DOCUMENT UPLOAD ────────────────────────────────────────────────
+// ─── STAGE 5: DOCUMENT VERIFICATION (candidate uploads via secure link) ──────
+type UploadedDoc = {
+  key?: string; type: string; name: string; path: string;
+  size: number; uploadedAt: number; uploadedByName: string;
+};
+
+const DocumentStageCard: React.FC<{
+  candidate: Candidate; role: UserRole | null; user: any;
   history: CandidateHistoryItem[];
   onAction: (action: string, payload: any) => void;
-}> = ({ candidate, role, history, onAction }) => {
-  const [offerFeedback, setOfferFeedback] = useState('');
-  const [offerError, setOfferError]       = useState('');
-  const status = candidate.offerStatus || 'Pending';
-  const isHR   = role === 'hr';
+}> = ({ candidate, role, user, history, onAction }) => {
+  const [feedback, setFeedback]       = useState('');
+  const [fbErr, setFbErr]             = useState('');
+  const [copied, setCopied]           = useState(false);
+  const [sending, setSending]         = useState(false);
+  const [offerModalOpen, setOfferModalOpen] = useState(false);
 
-  const handleOfferAction = (action: 'offer-accept' | 'offer-reject') => {
-    if (!offerFeedback.trim()) { setOfferError('Response notes are required.'); return; }
-    setOfferError('');
-    onAction(action, { feedback: offerFeedback.trim() });
+  const c: any   = candidate;
+  const status   = c.documentStatus || 'Locked';
+  const isHR     = role === 'hr';
+  const docs: UploadedDoc[] = c.documents || [];
+  const savedFeedback = c.documentFeedback;
+  const linkUrl  = c.documentUploadUrl as string | undefined;
+
+  const toMs = (t: any) => (t?.seconds ? t.seconds * 1000 : t?.toMillis ? t.toMillis() : 0);
+  const sentAt    = toMs(c.documentUploadSentAt);
+  const expiresAt = toMs(c.documentUploadExpiresAt);
+  const expired   = !!expiresAt && expiresAt < Date.now();
+  const fmt = (ms: number) => new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+  const showSubmitted = ['Uploaded', 'Verified', 'Rejected', 'On Hold'].includes(status) && docs.length > 0;
+  const showFeedback  = ['Verified', 'Rejected'].includes(status) && savedFeedback;
+
+  const copyLink = () => {
+    if (!linkUrl) return;
+    navigator.clipboard.writeText(linkUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
+  const resend = async () => {
+    setSending(true);
+    try { await onAction('resend-link', {}); } finally { setSending(false); }
+  };
+
+  const handleDecide = (action: 'verify' | 'reject' | 'hold' | 'request-reupload') => {
+    if (!feedback.trim()) {
+      setFbErr(action === 'hold' ? 'Note is required to put on hold.' : action === 'request-reupload' ? 'Tell the candidate what needs to be re-uploaded.' : 'Feedback is required.');
+      return;
+    }
+    setFbErr('');
+    onAction(action, { feedback: feedback.trim() });
+  };
+
+  // "Verify & Move to Offer": validate feedback, then open the approval modal
+  const openOfferModal = () => {
+    if (!feedback.trim()) { setFbErr('Feedback is required.'); return; }
+    setFbErr('');
+    setOfferModalOpen(true);
+  };
+
+  // Modal submit: email AVP + Business Head first; only then mark Verified
+  const submitOfferApproval = async (form: OfferApprovalForm) => {
+    const idToken = await (user as any)?.getIdToken?.();
+    const res = await fetch('/api/offer-approval/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}) },
+      body: JSON.stringify({
+        form,
+        replyTo: user?.email || '',
+        hrName: user?.displayName || '',
+        candidateId: candidate.id,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not send the approval email.');
+  
+    await onAction('verify', { feedback: feedback.trim(), offerApproval: form });
+  };
+
+  const shellStatus = status === 'Uploaded' ? 'Scheduled' : status === 'Verified' ? 'Selected' : status;
+
   return (
-    <StageShell title="Offer Stage" status={status} isLocked={status === 'Locked'}>
-      {status === 'Released' && (
-        <div style={{ background: '#EFF6FF', borderRadius: '8px', padding: '10px 14px', border: '1px solid #BFDBFE', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <p style={{ fontSize: '13px', color: '#2563EB', fontWeight: '600', margin: 0 }}>📨 Offer has been released. Awaiting candidate response.</p>
-          <UpdatedByBadge history={history} stage="Offer Stage" actions={['release-offer']} />
+    <StageShell title="Document Verification" status={shellStatus} isLocked={status === 'Locked'}>
+
+      {/* ── Pending: waiting for the candidate ── */}
+      {status === 'Pending' && (
+        <div style={{ background: expired ? '#FEF2F2' : '#EFF6FF', border: `1px solid ${expired ? '#FECACA' : '#BFDBFE'}`, borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: expired ? '#991B1B' : '#1D4ED8', margin: 0 }}>
+            {expired ? '⌛ Upload link expired' : linkUrl ? '📨 Secure upload link sent — awaiting candidate' : '📭 No upload link has been sent yet'}
+          </p>
+          {c.documentReuploadReason && (
+            <p style={{ fontSize: '12px', color: '#78350F', margin: 0 }}>Re-upload requested: "{c.documentReuploadReason}"</p>
+          )}
+          {sentAt > 0 && (
+            <p style={{ fontSize: '12px', color: '#6B7280', margin: 0 }}>
+              Sent {fmt(sentAt)}{expiresAt ? ` • ${expired ? 'expired' : 'expires'} ${fmt(expiresAt)}` : ''}
+            </p>
+          )}
+          {linkUrl && !expired && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'white', border: '1px solid #DDD6FE', borderRadius: '8px', padding: '8px 12px' }}>
+              <span style={{ flex: 1, fontSize: '12px', color: '#5B21B6', fontWeight: 600, wordBreak: 'break-all' }}>{linkUrl}</span>
+              <button onClick={copyLink} style={{ background: '#7C3AED', color: 'white', border: 'none', borderRadius: '6px', padding: '5px 12px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>
+                {copied ? 'Copied ✓' : 'Copy'}
+              </button>
+            </div>
+          )}
+          {isHR && (
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <Button onClick={resend} disabled={sending} style={{ background: '#7C3AED', color: 'white', fontWeight: 'bold' }}>
+                {sending ? '⏳ Sending…' : linkUrl ? '🔄 Resend Link' : '📨 Send Upload Link'}
+              </Button>
+            </div>
+          )}
         </div>
       )}
-      {(status === 'Accepted' || status === 'Rejected') && candidate.offerFeedback && (
-        <div style={{ background: status === 'Accepted' ? '#F0FDF9' : '#FFF5F5', borderRadius: '10px', padding: '12px 14px', border: `1px solid ${status === 'Accepted' ? '#6EE7B7' : '#FCA5A5'}`, display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <p style={{ ...lbl, color: status === 'Accepted' ? '#065F46' : '#991B1B', fontSize: '13px', fontWeight: '700', margin: 0 }}>{status === 'Accepted' ? '🎉 Offer Accepted' : '❌ Offer Rejected'}</p>
-          <div style={iBox}>
-            <p style={lbl}>Response Notes</p>
-            <p style={{ ...saved, color: status === 'Accepted' ? '#065F46' : '#DC2626' }}>{candidate.offerFeedback}</p>
+
+      {/* ── Submitted details + documents ── */}
+      {showSubmitted && (
+        <div style={{ border: '1.5px solid #E5E7EB', borderRadius: '12px', overflow: 'hidden', background: 'white' }}>
+          <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {c.documentSubmittedAt && <p style={{ fontSize: '11px', color: '#9CA3AF', margin: 0 }}>Submitted by candidate on {fmt(toMs(c.documentSubmittedAt))}</p>}
+            <UpdatedByBadge history={history} stage="Document Stage" actions={['upload']} />
           </div>
-          <UpdatedByBadge history={history} stage="Offer Stage" actions={['offer-accept', 'offer-reject']} />
+
+          {(isHR || role === 'admin') && (
+            <div style={{ borderTop: '1px solid #E5E7EB', background: '#F9FAFB', padding: '10px 16px' }}>
+              <Link
+                href={`/document-verification/${candidate.id}`}
+                style={{ fontSize: '13px', fontWeight: 600, color: '#6D28D9', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                <Eye className="h-4 w-4" /> View candidate documents &amp; submitted details →
+              </Link>
+            </div>
+          )}
+
+          {showFeedback && (
+            <>
+              <div style={{ borderTop: '1px solid #E5E7EB', background: '#F9FAFB', padding: '7px 16px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.07em' }}>💬 Verification Feedback</span>
+              </div>
+              <div style={{ padding: '14px 16px', background: status === 'Rejected' ? '#FFF8F8' : '#F6FEF9', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <p style={{ ...saved, color: status === 'Rejected' ? '#DC2626' : '#065F46', margin: 0 }}>{savedFeedback}</p>
+                <UpdatedByBadge history={history} stage="Document Stage" actions={['verify', 'reject']} />
+              </div>
+            </>
+          )}
         </div>
       )}
-      {isHR && status === 'Pending' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-          <p style={{ fontSize: '13px', color: '#6B7280' }}>Candidate has cleared all rounds. Release the offer when ready.</p>
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <Button onClick={() => onAction('release-offer', {})} style={{ background: '#7C3AED', color: 'white' }}>📨 Release Offer</Button>
-          </div>
-        </div>
-      )}
-      {isHR && status === 'Released' && (
+
+      {/* ── HR: decide (Uploaded) ── */}
+      {isHR && status === 'Uploaded' && (
         <>
-          <p style={{ ...lbl, marginBottom: '2px' }}>Response Notes <span style={{ color: '#DC2626' }}>*</span></p>
-          <Textarea placeholder="Enter candidate's response or notes (mandatory)…" value={offerFeedback} onChange={e => { setOfferFeedback(e.target.value); if (e.target.value.trim()) setOfferError(''); }} style={{ resize: 'vertical', minHeight: '80px' }} />
-          {offerError && <p style={errS}><AlertCircle className="h-3 w-3" />{offerError}</p>}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
-            <Button variant="destructive" onClick={() => handleOfferAction('offer-reject')}>✕ Mark Rejected</Button>
-            <Button onClick={() => {
-              if (!offerFeedback.trim()) { setOfferError('Note is required to put on hold.'); return; }
-              setOfferError('');
-              onAction('hold', { feedback: offerFeedback.trim() });
-            }} style={{ background: '#F59E0B', color: 'white', fontWeight: 'bold' }}>⏸ Hold</Button>
-            <Button variant="default"     onClick={() => handleOfferAction('offer-accept')}>✓ Mark Accepted</Button>
+          <p style={{ ...lbl, marginBottom: '2px' }}>Verification Feedback <span style={{ color: '#DC2626' }}>*</span></p>
+          <Textarea
+            placeholder="Enter verification feedback (mandatory). If requesting a re-upload, explain what is wrong — the candidate will see this."
+            value={feedback}
+            onChange={e => { setFeedback(e.target.value); if (e.target.value.trim()) setFbErr(''); }}
+            style={{ resize: 'vertical', minHeight: '90px' }}
+          />
+          {fbErr && <p style={errS}><AlertCircle className="h-3 w-3" />{fbErr}</p>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
+            <Button variant="destructive" onClick={() => handleDecide('reject')}>✕ Reject</Button>
+            <Button onClick={() => handleDecide('request-reupload')} style={{ background: 'white', color: '#7C3AED', border: '1px solid #DDD6FE', fontWeight: 'bold' }}>↻ Request Re-upload</Button>
+            <Button onClick={() => handleDecide('hold')} style={{ background: '#F59E0B', color: 'white', fontWeight: 'bold' }}>⏸ Hold</Button>
+            <Button variant="default" onClick={openOfferModal}>✓ Verify & Move to Offer</Button>
           </div>
         </>
       )}
 
+      {/* ── On Hold ── */}
       {isHR && status === 'On Hold' && (
         <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <p style={{ fontSize: '13px', fontWeight: 700, color: '#92400E', margin: 0 }}>⏸ On Hold</p>
-          {(candidate as any).offerHoldFeedback && (
-            <p style={{ fontSize: '12px', color: '#78350F', margin: 0 }}>"{(candidate as any).offerHoldFeedback}"</p>
+          {c.documentHoldFeedback && <p style={{ fontSize: '12px', color: '#78350F', margin: 0 }}>"{c.documentHoldFeedback}"</p>}
+          <UpdatedByBadge history={history} stage="Document Stage" actions={['hold']} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button onClick={() => onAction('resume', {})} style={{ background: '#7C3AED', color: 'white', fontWeight: 'bold' }}>▶ Resume</Button>
+          </div>
+        </div>
+      )}
+
+      {!isHR && status !== 'Locked' && status !== 'On Hold' && <ReadOnlyNote msg="Only HR can manage the Document Verification stage." />}
+
+      <OfferApprovalModal
+        open={offerModalOpen}
+        candidate={candidate}
+        actorName={user?.displayName || user?.email || ''}
+        onClose={() => setOfferModalOpen(false)}
+        onSubmit={submitOfferApproval}
+      />
+    </StageShell>
+  );
+};
+
+// ─── STAGE 5: OFFER STAGE ─────────────────────────────────────────────────────
+// ─── STAGE 5: OFFER STAGE ─────────────────────────────────────────────────────
+// DROP-IN REPLACEMENT for the existing `const OfferStageCard ... };` in page.tsx
+// (also add at the top:  import ReleaseOfferModal, { type ReleaseOfferForm } from '@/components/ReleaseOfferModal';)
+const OfferStageCard: React.FC<{
+  candidate: Candidate; role: UserRole | null; user: any;
+  history: CandidateHistoryItem[];
+  onAction: (action: string, payload: any) => void;
+}> = ({ candidate, role, user, history, onAction }) => {
+  const [holdNote, setHoldNote]   = useState('');
+  const [holdErr, setHoldErr]     = useState('');
+  const [modalOpen, setModalOpen] = useState(false);
+  const [onboardModalOpen, setOnboardModalOpen] = useState(false);
+
+  const c: any   = candidate;
+  const status   = c.offerStatus || 'Pending';
+  const isHR     = role === 'hr';
+  const od       = c.offerDetails;
+  const resp     = c.offerResponse;
+
+  const toMs = (t: any) => (t?.seconds ? t.seconds * 1000 : t?.toMillis ? t.toMillis() : 0);
+  const fmt  = (ms: number) => new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const sentAt    = toMs(c.offerSentAt);
+  const expiresAt = toMs(c.offerExpiresAt);
+  const decidedAt = toMs(resp?.decidedAt);
+  const expired   = status === 'Released' && expiresAt > 0 && expiresAt < Date.now();
+  const candidateAccepted = resp?.decision === 'Accepted' || status === 'Accepted';
+
+  // Modal submit → API emails the candidate (with PDF + secure links) and records the offer
+  const submitOffer = async (form: ReleaseOfferForm, file: File) => {
+    const idToken = await (user as any)?.getIdToken?.();
+    const fd = new FormData();
+    fd.append('candidateId', candidate.id);
+    fd.append('form', JSON.stringify(form));
+    fd.append('replyTo', user?.email || '');
+    fd.append('hrName', user?.displayName || '');
+    fd.append('offerLetter', file);
+    const res = await fetch('/api/offer/send', {
+      method: 'POST',
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},   // do NOT set Content-Type for FormData
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not send the offer.');
+    await onAction('release-offer', {});   // history + internal notifications
+  };
+
+  const onboardingMoved =
+  !!c.onboardingUnlocked ||
+  ['In Progress', 'Joined', 'Not Joined', 'On Hold'].includes(c.onboardingStatus);
+
+const submitOnboardingSetup = async (form: OnboardingSetupForm) => {
+  const idToken = await (user as any)?.getIdToken?.();
+
+  const res = await fetch('/api/onboarding-setup/send', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {})
+    },
+    body: JSON.stringify({
+      form,
+      replyTo: user?.email || '',
+      hrName: user?.displayName || ''
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not send the onboarding setup email.');
+  }
+
+  await onAction('move-to-onboarding', { setup: form });
+};
+
+  const doHold = () => {
+    if (!holdNote.trim()) { setHoldErr('Note is required to put on hold.'); return; }
+    setHoldErr('');
+    onAction('hold', { feedback: holdNote.trim() });
+  };
+
+  const showSummary = od && ['Released', 'Accepted', 'Rejected', 'On Hold'].includes(status);
+
+  // Sequential offer approval (AVP → Business Head) runs while the offer stage is still Locked
+  const inApproval = status === 'Locked' && !!c.offerApproval?.status;
+  const shellStatus = inApproval ? (c.offerApproval.status === 'Rejected' ? 'Rejected' : 'Pending') : status;
+
+  return (
+    <StageShell title="Offer Stage" status={shellStatus} isLocked={status === 'Locked' && !inApproval}>
+
+      {/* ── Offer approval progress (AVP → Business Head) ── */}
+      {c.offerApproval?.status && (status === 'Locked' || status === 'Pending') && (
+        <OfferApprovalProgress candidate={candidate} role={role} user={user} />
+      )}
+
+      {/* ── Pending: release the offer ── */}
+      {isHR && status === 'Pending' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <p style={{ fontSize: '13px', color: '#6B7280', margin: 0 }}>Offer approved by AVP and Business Head. Review the details, attach the offer letter and release the offer.</p>
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button onClick={() => setModalOpen(true)} style={{ background: '#7C3AED', color: 'white', fontWeight: 'bold' }}>📨 Release Offer</Button>
+          </div>
+        </div>
+      )}
+      {!isHR && status === 'Pending' && <ReadOnlyNote msg="Only HR can release the offer." />}
+
+      {/* ── Offer summary ── */}
+      {showSummary && (
+        <div style={{ border: '1.5px solid #E5E7EB', borderRadius: '12px', background: 'white', padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: '#374151', margin: 0 }}>📄 Offer Details</p>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px 14px' }}>
+            {([
+              ['Designation', od.designation], ['Annual CTC', od.proposedCtc], ['Joining Date', od.joiningDate],
+              ['Work Location', od.workLocation], ['Work Mode', od.workMode], ['Reporting Manager', od.reportingManager],
+            ] as [string, string][]).map(([k, val]) => (
+              <div key={k}><p style={{ fontSize: '11px', color: '#9CA3AF', margin: 0 }}>{k}</p><p style={{ fontSize: '12px', color: '#111827', margin: 0 }}>{val || '—'}</p></div>
+            ))}
+          </div>
+          <p style={{ fontSize: '11px', color: '#6B7280', margin: 0 }}>
+            📎 {od.offerLetterName}{sentAt > 0 ? ` • Sent ${fmt(sentAt)}` : ''}{expiresAt > 0 ? ` • Respond by ${new Date(expiresAt).toLocaleDateString('en-GB')}` : ''}
+          </p>
+          <UpdatedByBadge history={history} stage="Offer Stage" actions={['release-offer']} />
+        </div>
+      )}
+
+      {/* ── Released: waiting ── */}
+      {status === 'Released' && (
+        <div style={{ background: expired ? '#FEF2F2' : '#EFF6FF', borderRadius: '8px', padding: '10px 14px', border: `1px solid ${expired ? '#FECACA' : '#BFDBFE'}` }}>
+          <p style={{ fontSize: '13px', color: expired ? '#991B1B' : '#2563EB', fontWeight: 600, margin: 0 }}>
+            {expired ? '⌛ Response deadline passed — candidate can no longer respond via the link.' : '📨 Offer released. Awaiting the candidate’s response via the secure link.'}
+          </p>
+        </div>
+      )}
+
+      {/* ── Accepted ── */}
+      {status === 'Accepted' && (
+        <div style={{ background: '#F0FDF9', borderRadius: '10px', padding: '12px 14px', border: '1px solid #6EE7B7', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: '#065F46', margin: 0 }}>🎉 Offer Accepted by candidate</p>
+          {decidedAt > 0 && <p style={{ fontSize: '12px', color: '#065F46', margin: 0 }}>Responded on {fmt(decidedAt)}. The Onboarding stage is now unlocked.</p>}
+          <UpdatedByBadge history={history} stage="Offer Stage" actions={['offer-accept']} />
+        </div>
+      )}
+
+      {/* ── Rejected ── */}
+      {status === 'Rejected' && (
+        <div style={{ background: '#FFF5F5', borderRadius: '10px', padding: '12px 14px', border: '1px solid #FCA5A5', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: '#991B1B', margin: 0 }}>❌ Offer Rejected</p>
+          {decidedAt > 0 && <p style={{ fontSize: '12px', color: '#991B1B', margin: 0 }}>Responded on {fmt(decidedAt)}</p>}
+          {(resp?.reason || c.offerFeedback) && (
+            <div style={iBox}><p style={lbl}>Reason</p><p style={{ ...saved, color: '#DC2626' }}>{resp?.reason || c.offerFeedback}</p></div>
           )}
+          <UpdatedByBadge history={history} stage="Offer Stage" actions={['offer-reject']} />
+        </div>
+      )}
+
+      {/* ── HR actions: Hold + Move to Onboarding (manual Accepted/Rejected buttons removed) ── */}
+      {isHR && (status === 'Released' || status === 'Accepted') && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          {status === 'Released' && (
+            <>
+              <p style={{ ...lbl, marginBottom: '2px' }}>Hold Note <span style={{ color: '#6B7280', fontWeight: 400 }}>(required only to put on hold)</span></p>
+              <Textarea placeholder="Reason for putting the offer on hold…" value={holdNote} onChange={e => { setHoldNote(e.target.value); if (e.target.value.trim()) setHoldErr(''); }} style={{ resize: 'vertical', minHeight: '70px' }} />
+              {holdErr && <p style={errS}><AlertCircle className="h-3 w-3" />{holdErr}</p>}
+            </>
+          )}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', alignItems: 'center' }}>
+            {status === 'Released' && (
+              <Button onClick={doHold} style={{ background: '#F59E0B', color: 'white', fontWeight: 'bold' }}>⏸ Hold</Button>
+            )}
+            <Button
+  onClick={() => setOnboardModalOpen(true)}
+  disabled={!candidateAccepted || onboardingMoved}
+  title={candidateAccepted ? '' : 'Available once the candidate accepts the offer'}
+  style={{
+    background: candidateAccepted && !onboardingMoved ? '#059669' : '#9CA3AF',
+    color: 'white',
+    fontWeight: 'bold'
+  }}
+>
+  {onboardingMoved ? '✓ Moved to Onboarding' : '→ Move to Onboarding'}
+</Button>
+          </div>
+          {!candidateAccepted && <p style={{ fontSize: '11px', color: '#9CA3AF', margin: 0, textAlign: 'right' }}>Move to Onboarding unlocks when the candidate accepts.</p>}
+        </div>
+      )}
+
+      {/* ── On Hold ── */}
+      {isHR && status === 'On Hold' && (
+        <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: '#92400E', margin: 0 }}>⏸ On Hold — candidate links are paused</p>
+          {c.offerHoldFeedback && <p style={{ fontSize: '12px', color: '#78350F', margin: 0 }}>"{c.offerHoldFeedback}"</p>}
           <UpdatedByBadge history={history} stage="Offer Stage" actions={['hold']} />
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <Button onClick={() => onAction('resume', {})} style={{ background: '#7C3AED', color: 'white', fontWeight: 'bold' }}>▶ Resume</Button>
@@ -2469,7 +2842,293 @@ const OfferStageCard: React.FC<{
         </div>
       )}
 
-      {!isHR && status !== 'Locked' && status !== 'Released' && status !== 'On Hold' && <ReadOnlyNote msg="Only HR can manage the Offer Stage." />}
+      {!isHR && status !== 'Locked' && status !== 'Pending' && status !== 'On Hold' && <ReadOnlyNote msg="Only HR can manage the Offer Stage." />}
+
+      <OnboardingSetupModal
+  open={onboardModalOpen}
+  candidate={candidate}
+  onClose={() => setOnboardModalOpen(false)}
+  onSubmit={submitOnboardingSetup}
+/>
+      <ReleaseOfferModal
+        open={modalOpen}
+        candidate={candidate}
+        actorName={user?.displayName || user?.email || ''}
+        onClose={() => setModalOpen(false)}
+        onSubmit={submitOffer}
+      />
+    </StageShell>
+  );
+};
+// ─── STAGE 6: ONBOARDING ─────────────────────────────────────────────────────
+const ONBOARDING_TASKS: { key: string; label: string; hint: string }[] = [
+  { key: 'offerSigned',   label: 'Signed offer letter received', hint: 'Countersigned copy on file' },
+  { key: 'bgv',           label: 'Background verification',      hint: 'Employment & education checks' },
+  { key: 'email',         label: 'Email & system accounts',      hint: 'Company email, Slack, HRMS access' },
+  { key: 'laptop',        label: 'Laptop & accessories',         hint: 'Asset allocated and recorded' },
+  { key: 'idCard',        label: 'ID card / access badge',       hint: 'Issued or ready for day one' },
+  { key: 'induction',     label: 'Induction scheduled',          hint: 'Day-one agenda shared' },
+  { key: 'buddy',         label: 'Buddy / mentor assigned',      hint: 'Intro mail sent to both' },
+];
+
+const OnboardingStageCard: React.FC<{
+  candidate: Candidate; role: UserRole | null;
+  history: CandidateHistoryItem[];
+  onAction: (action: string, payload: any) => void;
+}> = ({ candidate, role, history, onAction }) => {
+  const [joiningDate, setJoiningDate] = useState('');
+  const [manager, setManager]         = useState('');
+  const [workLocation, setWorkLocation] = useState('');
+  const [notes, setNotes]             = useState('');
+  const [feedback, setFeedback]       = useState('');
+  const [err, setErr]                 = useState('');
+  const [fbErr, setFbErr]             = useState('');
+  const [savingKey, setSavingKey]     = useState('');
+
+  const c: any = candidate;
+
+const rawStatus = c.onboardingStatus || 'Locked';
+
+// Candidate acceptance sets Pending, but it stays locked
+// until HR clicks "Move to Onboarding".
+const status =
+  rawStatus === 'Pending' && !c.onboardingUnlocked
+    ? 'Locked'
+    : rawStatus;
+
+const isHR = role === 'hr';
+  const today    = new Date().toISOString().split('T')[0];
+
+  const checklist: Record<string, boolean> = c.onboardingChecklist || {};
+  const doneCount = ONBOARDING_TASKS.filter(t => checklist[t.key]).length;
+  const total     = ONBOARDING_TASKS.length;
+  const pct       = Math.round((doneCount / total) * 100);
+  const allDone   = doneCount === total;
+
+  const showDetails  = ['In Progress', 'Joined', 'Not Joined', 'On Hold'].includes(status) && c.onboardingJoiningDate;
+  const showFeedback = ['Joined', 'Not Joined'].includes(status) && c.onboardingFeedback;
+
+  // Checklist toggles write straight to the candidate doc (no history/email noise)
+  const toggleTask = async (key: string) => {
+    if (!isHR || status !== 'In Progress') return;
+    setSavingKey(key);
+    try {
+      await updateDoc(doc(db, 'candidates', candidate.id), {
+        [`onboardingChecklist.${key}`]: !checklist[key],
+        lastUpdated: Timestamp.now(),
+      });
+    } catch (e) {
+      console.error('[Onboarding] toggle failed', e);
+    } finally {
+      setSavingKey('');
+    }
+  };
+
+  const handleStart = () => {
+    if (!joiningDate)      { setErr('Please select the joining date.'); return; }
+    if (!manager.trim())   { setErr('Reporting manager is required.'); return; }
+    if (!workLocation.trim()) { setErr('Work location is required.'); return; }
+    if (!notes.trim())     { setErr('Onboarding notes are required.'); return; }
+    setErr('');
+    onAction('start', {
+      joiningDate, manager: manager.trim(), workLocation: workLocation.trim(),
+      schedulingNotes: notes.trim(), feedback: notes.trim(),
+    });
+  };
+
+  const handleDecide = (action: 'joined' | 'not-joined') => {
+    if (!feedback.trim()) { setFbErr('Feedback is required.'); return; }
+    if (action === 'joined' && !allDone) { setFbErr('Complete all checklist items before marking as Joined.'); return; }
+    setFbErr('');
+    onAction(action, { feedback: feedback.trim() });
+  };
+
+  const fmtDate = (d?: string) =>
+    d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
+
+  // Map our statuses onto the ones StageShell already styles
+  const shellStatus =
+    status === 'In Progress' ? 'Scheduled' :
+    status === 'Joined'      ? 'Selected'  :
+    status === 'Not Joined'  ? 'Rejected'  : status;
+
+  return (
+    <StageShell title="Onboarding" status={shellStatus} isLocked={status === 'Locked'}>
+
+      {/* ── Joined celebration banner ── */}
+      {status === 'Joined' && (
+        <div style={{ background: '#ECFDF5', border: '1.5px solid #6EE7B7', borderRadius: '10px', padding: '14px 16px', display: 'flex', alignItems: 'center', gap: '14px' }}>
+          <div style={{ width: '48px', height: '48px', borderRadius: '50%', background: 'white', border: '3px solid #059669', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '22px', flexShrink: 0 }}>🎉</div>
+          <div>
+            <p style={{ fontSize: '14px', fontWeight: 700, color: '#059669', margin: '0 0 2px' }}>Candidate has joined</p>
+            <p style={{ fontSize: '12px', color: '#6B7280', margin: 0 }}>Hiring process complete. Joined on {fmtDate(c.onboardingJoiningDate)}.</p>
+          </div>
+        </div>
+      )}
+
+      {/* ── Joining details ── */}
+      {showDetails && (
+        <div style={{ border: '1.5px solid #E5E7EB', borderRadius: '12px', overflow: 'hidden', background: 'white' }}>
+          <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <p style={{ fontSize: '13px', fontWeight: 700, color: '#374151', margin: 0 }}>💼 Joining Details</p>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '14px' }}>
+              <div><p style={lbl}>📅 Joining Date</p><p style={{ fontSize: '13px', fontWeight: 600, color: '#111827', margin: 0 }}>{fmtDate(c.onboardingJoiningDate)}</p></div>
+              <div><p style={lbl}>👤 Reporting Manager</p><p style={{ fontSize: '13px', color: '#1D4ED8', fontWeight: 600, margin: 0 }}>{c.onboardingManager || '—'}</p></div>
+              <div><p style={lbl}>📍 Work Location</p><p style={{ fontSize: '13px', color: '#374151', margin: 0 }}>{c.onboardingWorkLocation || '—'}</p></div>
+            </div>
+            {c.onboardingNotes && <div><p style={lbl}>📝 Notes</p><p style={{ ...saved, color: '#374151', margin: 0 }}>{c.onboardingNotes}</p></div>}
+            <UpdatedByBadge history={history} stage="Onboarding" actions={['start']} />
+          </div>
+          {showFeedback && (
+            <>
+              <div style={{ borderTop: '1px solid #E5E7EB', background: '#F9FAFB', padding: '7px 16px' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.07em' }}>💬 Final Feedback</span>
+              </div>
+              <div style={{ padding: '14px 16px', background: status === 'Not Joined' ? '#FFF8F8' : '#F6FEF9', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                <p style={{ ...saved, color: status === 'Not Joined' ? '#DC2626' : '#065F46', margin: 0 }}>{c.onboardingFeedback}</p>
+                <UpdatedByBadge history={history} stage="Onboarding" actions={['joined', 'not-joined']} />
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ── Checklist with progress (In Progress / Joined / On Hold) ── */}
+      {['In Progress', 'Joined', 'On Hold'].includes(status) && (
+        <div style={{ border: '1.5px solid #E5E7EB', borderRadius: '12px', background: 'white', padding: '14px 16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+            <p style={{ fontSize: '13px', fontWeight: 700, color: '#374151', margin: 0 }}>✅ Onboarding Checklist</p>
+            <span style={{
+              fontSize: '11px', fontWeight: 700, padding: '2px 10px', borderRadius: '999px',
+              background: allDone ? '#D1FAE5' : '#EDE9FE', color: allDone ? '#065F46' : '#5B21B6',
+            }}>{doneCount}/{total} done</span>
+          </div>
+          <div style={{ height: '8px', background: '#E5E7EB', borderRadius: '4px', overflow: 'hidden', marginBottom: '12px' }}>
+            <div style={{ height: '100%', width: `${pct}%`, background: allDone ? '#059669' : '#7C3AED', borderRadius: '4px', transition: 'width 0.4s ease' }} />
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+            {ONBOARDING_TASKS.map(t => {
+              const done = !!checklist[t.key];
+              const clickable = isHR && status === 'In Progress';
+              return (
+                <button
+                  key={t.key}
+                  onClick={() => toggleTask(t.key)}
+                  disabled={!clickable || savingKey === t.key}
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: '10px', textAlign: 'left',
+                    padding: '9px 12px', borderRadius: '8px', width: '100%',
+                    background: done ? '#F0FDF4' : '#F9FAFB',
+                    border: `1px solid ${done ? '#86EFAC' : '#E5E7EB'}`,
+                    cursor: clickable ? 'pointer' : 'default',
+                    opacity: savingKey === t.key ? 0.6 : 1,
+                  }}
+                >
+                  {done
+                    ? <CheckCircle2 className="h-4 w-4" style={{ color: '#16A34A', flexShrink: 0 }} />
+                    : <Circle className="h-4 w-4" style={{ color: '#9CA3AF', flexShrink: 0 }} />}
+                  <div style={{ flex: 1 }}>
+                    <p style={{ fontSize: '13px', fontWeight: 600, margin: 0, color: done ? '#065F46' : '#111827', textDecoration: done ? 'line-through' : 'none' }}>{t.label}</p>
+                    <p style={{ fontSize: '11px', color: '#6B7280', margin: 0 }}>{t.hint}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ── HR: start onboarding form (Pending) ── */}
+      {isHR && status === 'Pending' && (
+        <div style={{ background: '#F9FAFB', borderRadius: '10px', padding: '14px', border: '1px solid #E5E7EB' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+            <Briefcase className="h-4 w-4" style={{ color: '#7C3AED' }} />
+            <p style={{ fontWeight: 'bold', fontSize: '13px', margin: 0 }}>Start Onboarding</p>
+          </div>
+          <p style={{ fontSize: '12px', color: '#6B7280', margin: '0 0 12px' }}>
+            Offer accepted. Capture the joining details to begin the onboarding checklist.
+          </p>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', marginBottom: '12px' }}>
+            <div>
+              <p style={{ ...lbl, marginBottom: '6px' }}>Joining Date <span style={{ color: '#DC2626' }}>*</span></p>
+              <div style={{ position: 'relative' }}>
+                <Calendar className="h-4 w-4" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#9CA3AF', pointerEvents: 'none' }} />
+                <Input type="date" value={joiningDate} min={today} onChange={e => { setJoiningDate(e.target.value); setErr(''); }} className="pl-10" style={{ background: 'white', borderRadius: '8px' }} />
+              </div>
+            </div>
+            <div>
+              <p style={{ ...lbl, marginBottom: '6px' }}>Reporting Manager <span style={{ color: '#DC2626' }}>*</span></p>
+              <Input value={manager} onChange={e => { setManager(e.target.value); setErr(''); }} placeholder="e.g. Priya Sharma" style={{ background: 'white', borderRadius: '8px' }} />
+            </div>
+            <div>
+              <p style={{ ...lbl, marginBottom: '6px' }}>Work Location <span style={{ color: '#DC2626' }}>*</span></p>
+              <Input value={workLocation} onChange={e => { setWorkLocation(e.target.value); setErr(''); }} placeholder="e.g. Mangaluru Office" style={{ background: 'white', borderRadius: '8px' }} />
+            </div>
+          </div>
+
+          <p style={{ ...lbl, marginBottom: '6px' }}>Onboarding Notes <span style={{ color: '#DC2626' }}>*</span></p>
+          <Textarea
+            placeholder="Anything the team should prepare before day one…"
+            value={notes}
+            onChange={e => { setNotes(e.target.value); if (e.target.value.trim()) setErr(''); }}
+            style={{ resize: 'vertical', minHeight: '80px', background: 'white' }}
+          />
+          {err && <p style={errS}><AlertCircle className="h-3 w-3" />{err}</p>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
+            <Button onClick={handleStart} style={{ background: '#7C3AED', color: 'white', fontWeight: 'bold' }}>🚀 Start Onboarding</Button>
+          </div>
+        </div>
+      )}
+
+      {/* ── HR: final decision (In Progress) ── */}
+      {isHR && status === 'In Progress' && (
+        <div style={{ background: '#F8F7FF', borderRadius: '10px', padding: '14px', border: '1px solid #DDD6FE' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: '#4C1D95', margin: '0 0 4px' }}>👤 Joining Outcome</p>
+          <p style={{ fontSize: '12px', color: '#6B7280', margin: '0 0 10px' }}>
+            Once the candidate reports on day one, mark them as joined. All checklist items must be complete.
+          </p>
+          <p style={{ ...lbl, marginBottom: '6px' }}>Feedback <span style={{ color: '#DC2626' }}>*</span></p>
+          <Textarea
+            placeholder="Add joining notes or the reason for no-show (mandatory)…"
+            value={feedback}
+            onChange={e => { setFeedback(e.target.value); if (e.target.value.trim()) setFbErr(''); }}
+            style={{ resize: 'vertical', minHeight: '80px', background: 'white' }}
+          />
+          {fbErr && <p style={errS}><AlertCircle className="h-3 w-3" />{fbErr}</p>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '10px' }}>
+            <Button variant="destructive" onClick={() => handleDecide('not-joined')}>✕ Did Not Join</Button>
+            <Button
+              onClick={() => {
+                if (!feedback.trim()) { setFbErr('Note is required to put on hold.'); return; }
+                setFbErr('');
+                onAction('hold', { feedback: feedback.trim() });
+              }}
+              style={{ background: '#F59E0B', color: 'white', fontWeight: 'bold' }}
+            >⏸ Hold</Button>
+            <Button
+              onClick={() => handleDecide('joined')}
+              disabled={!allDone}
+              style={{ background: allDone ? '#059669' : '#9CA3AF', color: 'white', fontWeight: 'bold' }}
+            >✓ Mark as Joined</Button>
+          </div>
+        </div>
+      )}
+
+      {/* ── On Hold ── */}
+      {isHR && status === 'On Hold' && (
+        <div style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '10px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+          <p style={{ fontSize: '13px', fontWeight: 700, color: '#92400E', margin: 0 }}>⏸ On Hold</p>
+          {c.onboardingHoldFeedback && <p style={{ fontSize: '12px', color: '#78350F', margin: 0 }}>"{c.onboardingHoldFeedback}"</p>}
+          <UpdatedByBadge history={history} stage="Onboarding" actions={['hold']} />
+          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+            <Button onClick={() => onAction('resume', {})} style={{ background: '#7C3AED', color: 'white', fontWeight: 'bold' }}>▶ Resume</Button>
+          </div>
+        </div>
+      )}
+
+      {!isHR && status !== 'Locked' && status !== 'On Hold' && <ReadOnlyNote msg="Only HR can manage Onboarding." />}
     </StageShell>
   );
 };
@@ -2798,7 +3457,18 @@ await sendEmail({ toEmail: uploaderEmailForAI, candidateName: candidate.candidat
           updateData = { hrStatus: 'Scheduled', hrScheduledDate: payload.scheduledDate, hrTimeSlot: payload.timeSlot, hrSchedulingNotes: payload.schedulingNotes, hrInterviewerEmail: actorEmail, hrInterviewerUid: user.uid };
           historyData.status = 'Scheduled';
         } else if (action === 'select') {
-          updateData = { hrStatus: 'Selected', hrFeedback: payload.feedback, offerStatus: 'Pending' };
+          const docToken = globalThis.crypto.randomUUID();
+          updateData = {
+            hrStatus: 'Selected',
+            hrFeedback: payload.feedback,
+            documentStatus: 'Pending',
+            documentUploadToken: docToken,
+            documentUploadUrl: `${getBaseUrl()}/documents/${docToken}`,
+            documentUploadSentAt: Timestamp.now(),
+            documentUploadExpiresAt: Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            documentRequestedByEmail: actorEmail,
+            documentRequestedByName: actorName,
+          };
           historyData.status = 'Selected';
         } else if (action === 'hold') {
           updateData = { hrStatus: 'On Hold', hrHoldFeedback: payload.feedback, hrPrevStatus: candidate.hrStatus };
@@ -2807,17 +3477,66 @@ await sendEmail({ toEmail: uploaderEmailForAI, candidateName: candidate.candidat
           updateData = { hrStatus: (candidate as any).hrPrevStatus || 'Scheduled', hrHoldFeedback: null };
           historyData.status = 'Resumed';
         } else {
-          updateData = { hrStatus: 'Rejected', hrFeedback: payload.feedback, finalStatus: 'Rejected',rejectionDate: Timestamp.now(), offerStatus: 'Locked' };
+          updateData = { hrStatus: 'Rejected', hrFeedback: payload.feedback, finalStatus: 'Rejected', rejectionDate: Timestamp.now(), documentStatus: 'Locked', offerStatus: 'Locked' };
           historyData.status = 'Rejected';
         }
         break;
+
+        case 'Document Stage':
+          if (action === 'resend-link' || action === 'request-reupload') {
+            const docToken = globalThis.crypto.randomUUID();
+            updateData = {
+              documentStatus: 'Pending',
+              documentUploadToken: docToken,
+              documentUploadUrl: `${getBaseUrl()}/documents/${docToken}`,
+              documentUploadSentAt: Timestamp.now(),
+              documentUploadExpiresAt: Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000),
+              documentRequestedByEmail: actorEmail,
+              documentRequestedByName: actorName,
+              ...(action === 'request-reupload'
+                ? { documentsPrevious: (candidate as any).documents || [], documents: [], documentReuploadReason: payload.feedback }
+                : {}),
+            };
+            historyData.status = action === 'resend-link' ? 'Link Sent' : 'Re-upload Requested';
+          } else if (action === 'verify') {
+            updateData = {
+              documentStatus: 'Verified',
+              documentFeedback: payload.feedback,
+              offerStatus: 'Locked',
+              offerApprovalForm: payload.offerApproval || {},
+            };
+            historyData.status = 'Verified';
+          } else if (action === 'reject') {
+            updateData = { documentStatus: 'Rejected', documentFeedback: payload.feedback, finalStatus: 'Rejected', rejectionDate: Timestamp.now(), offerStatus: 'Locked' };
+            historyData.status = 'Rejected';
+          } else if (action === 'hold') {
+            updateData = { documentStatus: 'On Hold', documentHoldFeedback: payload.feedback, documentPrevStatus: (candidate as any).documentStatus };
+            historyData.status = 'On Hold';
+          } else if (action === 'resume') {
+            updateData = { documentStatus: (candidate as any).documentPrevStatus || 'Uploaded', documentHoldFeedback: null };
+            historyData.status = 'Resumed';
+          }
+          break;
 
       case 'Offer Stage':
         if (action === 'release-offer') {
           updateData = { offerStatus: 'Released' };
           historyData.status = 'Released';
+        } else if (action === 'move-to-onboarding') {
+          updateData = {
+            onboardingStatus: 'Pending',
+            onboardingUnlocked: true,
+            onboardingSetup: {
+              ...(payload.setup || {}),
+              sentAt: Timestamp.now(),
+              sentByEmail: actorEmail
+            },
+          };
+        
+          historyData.status = 'Moved to Onboarding';
         } else if (action === 'offer-accept') {
-          updateData = { offerStatus: 'Accepted', offerFeedback: payload.feedback, finalStatus: 'Completed' };
+          // was: finalStatus: 'Completed'
+          updateData = { offerStatus: 'Accepted', offerFeedback: payload.feedback, onboardingStatus: 'Pending' };
           historyData.status = 'Accepted';
         } else if (action === 'hold') {
           updateData = { offerStatus: 'On Hold', offerHoldFeedback: payload.feedback, offerPrevStatus: candidate.offerStatus };
@@ -2830,6 +3549,32 @@ await sendEmail({ toEmail: uploaderEmailForAI, candidateName: candidate.candidat
           historyData.status = 'Rejected';
         }
         break;
+
+        case 'Onboarding':
+          if (action === 'start') {
+            updateData = {
+              onboardingStatus:       'In Progress',
+              onboardingJoiningDate:  payload.joiningDate,
+              onboardingManager:      payload.manager,
+              onboardingWorkLocation: payload.workLocation,
+              onboardingNotes:        payload.schedulingNotes,
+              onboardingChecklist:    {},
+            };
+            historyData.status = 'In Progress';
+          } else if (action === 'joined') {
+            updateData = { onboardingStatus: 'Joined', onboardingFeedback: payload.feedback, finalStatus: 'Completed' };
+            historyData.status = 'Joined';
+          } else if (action === 'not-joined') {
+            updateData = { onboardingStatus: 'Not Joined', onboardingFeedback: payload.feedback, finalStatus: 'Rejected', rejectionDate: Timestamp.now() };
+            historyData.status = 'Not Joined';
+          } else if (action === 'hold') {
+            updateData = { onboardingStatus: 'On Hold', onboardingHoldFeedback: payload.feedback, onboardingPrevStatus: (candidate as any).onboardingStatus };
+            historyData.status = 'On Hold';
+          } else if (action === 'resume') {
+            updateData = { onboardingStatus: (candidate as any).onboardingPrevStatus || 'In Progress', onboardingHoldFeedback: null };
+            historyData.status = 'Resumed';
+          }
+          break;
 
     }
 
@@ -2945,20 +3690,49 @@ await sendEmail({ toEmail: uploaderEmailForAI, candidateName: candidate.candidat
   enqueue(fresh.candidateEmail, 'panel', emailType);
 } 
 else if (stage === 'HR Round' && (action === 'select' || action === 'reject')) {
-      const emailType = action === 'select' ? 'candidate_selected' : 'candidate_rejected';
-      enqueue(uploaderEmail, 'hr', emailType);
-      enqueue(actorEmail,    'hr', emailType);
-      enqueue(fresh.candidateEmail, 'hr', emailType);
-    } else if (stage === 'Offer Stage') {
-      const emailType = action === 'release-offer' ? 'offer_released' : action === 'offer-accept' ? 'offer_accepted' : 'offer_rejected';
-      enqueue(uploaderEmail, 'hr', emailType);
-      enqueue(actorEmail,    'hr', emailType);
-      enqueue(fresh.candidateEmail, 'hr', emailType);
-    }
+  const emailType = action === 'select' ? 'candidate_selected' : 'candidate_rejected';
+  enqueue(uploaderEmail, 'hr', emailType);
+  enqueue(actorEmail,    'hr', emailType);
+  if (action === 'reject') enqueue(fresh.candidateEmail, 'hr', emailType); // on select, the invite below is sent instead
+} else if (
+  stage === 'Offer Stage' &&
+  ['release-offer', 'offer-accept', 'offer-reject'].includes(action)
+) {
+  const emailType = action === 'release-offer'
+    ? 'offer_released'
+    : action === 'offer-accept'
+      ? 'offer_accepted'
+      : 'offer_rejected';
+
+  enqueue(uploaderEmail, 'hr', emailType);
+  enqueue(actorEmail, 'hr', emailType);
+
+  if (action !== 'release-offer') {
+    enqueue(fresh.candidateEmail, 'hr', emailType);
+  }
+}
 
     for (const emailParams of queue.values()) {
       await sendEmail(emailParams);
     }
+          // Congratulations + secure document-upload link to the candidate
+    if (
+      (stage === 'HR Round' && action === 'select') ||
+      (stage === 'Document Stage' && (action === 'resend-link' || action === 'request-reupload'))
+    ) {
+      await sendEmail({
+        ...baseParams,
+        toEmail:           fresh.candidateEmail || '',
+        senderRole:        'hr',
+        emailType:         'document_upload_invite',
+        stage:             'Document Verification',
+        interviewLink:     fresh.documentUploadUrl || '',
+        // only re-upload reasons are meant for the candidate, never internal HR-round feedback
+        interviewFeedback: action === 'request-reupload' ? (payload.feedback || '') : '',
+        schedulingNotes:   '',
+      });
+    }
+    
   };
 
   if (loading) return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', fontFamily: 'Segoe UI, system-ui' }}>Loading Candidate…</div>;
@@ -3074,7 +3848,28 @@ else if (stage === 'HR Round' && (action === 'select' || action === 'reject')) {
 />
 
               <HRRoundCard candidate={candidate} role={role as UserRole} history={history} onAction={(a, p) => handleAction('HR Round', a, p)} />
-              <OfferStageCard candidate={candidate} role={role as UserRole} history={history} onAction={(a, p) => handleAction('Offer Stage', a, p)} />
+              <DocumentStageCard
+  candidate={candidate}
+  role={role as UserRole}
+  user={user}
+  history={history}
+  onAction={(a, p) => handleAction('Document Stage', a, p)}
+/>
+<OfferStageCard
+  candidate={candidate}
+  role={role as UserRole}
+  user={user}
+  history={history}
+  onAction={(a, p) => handleAction('Offer Stage', a, p)}
+/>
+<div id="onboarding-stage">
+  <OnboardingStageCard
+    candidate={candidate}
+    role={role as UserRole}
+    history={history}
+    onAction={(a, p) => handleAction('Onboarding', a, p)}
+  />
+</div>
             </div>
           </div>
 

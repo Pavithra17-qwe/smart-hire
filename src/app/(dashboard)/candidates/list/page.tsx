@@ -193,7 +193,7 @@ export default function CandidateListPage() {
 
             {/* ── PAGE HEADER — title + Export All button side by side ── */}
             <div className="flex items-center justify-between">
-                <h1 className="text-2xl font-bold">Candidate List</h1>
+                <h1 className="text-2xl font-bold">Candidate Intelligence</h1>
 
                 {/* ▼▼▼ ADD 1: "Export All" button — top-right of the page ▼▼▼ */}
                 {completedInterviewCandidates.length > 0 && (

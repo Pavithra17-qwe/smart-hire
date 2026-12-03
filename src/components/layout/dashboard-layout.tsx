@@ -9,7 +9,7 @@ import { auth } from "@/lib/firebase";
 import { signOut } from "firebase/auth";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import React from "react";
-import { XCircle } from "lucide-react";
+import { XCircle, ShieldCheck } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -46,9 +46,15 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       { title: "Job Requisitions", icon: Briefcase, href: "/admin/job-requisitions", roles: ["admin", "hr"] },
       { title: "Requirements", icon: FileText, href: "/agency/requirements", roles: ["agency"] },
       { title: "Candidate Evaluation", icon: ClipboardList, href: "/candidates/evaluation", roles: ["hr", "agency"] },
-      { title: "Candidate List", icon: Users, href: "/candidates/list", roles: ["admin", "agency", "hr", "panel"] },
+      { title: "Candidate Intelligence", icon: Users, href: "/candidates/list", roles: ["admin", "agency", "hr", "panel"] },
       { title: "Candidate History", icon: History, href: "/candidates/history", roles: ["admin", "agency", "hr", "panel"] },
       { title: "Activity Log", icon: Activity, href: "/admin/activity-log", roles: ["admin"] },
+      {
+        title: "Document Verification & BGC",
+        icon: ShieldCheck,
+        href: "/document-verification",
+        roles: ["admin", "hr"],
+      },
       { title: "Rejected Candidates",
   icon: XCircle,
   href: "/candidates/rejected",
@@ -59,6 +65,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
     href: "/candidates/import",
     roles: ["admin", "agency", "hr"],
   },
+ 
     ];
     
     return allItems.filter(item => item.roles.includes(role || ""));
@@ -76,7 +83,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
       "/hr/dashboard": { title: "HR Dashboard", subtitle: "Manage candidate pipelines and interview workflows." },
       "/panel/dashboard": { title: "Panel Dashboard", subtitle: "View your assigned interviews and submit feedback." },
       "/candidates/evaluation": { title: "Candidate Evaluation", subtitle: "Initiate a new recruitment evaluation process." },
-      "/candidates/list": { title: "Candidate List", subtitle: "A simplified list of all candidates in the pipeline." },
+      "/candidates/list": { title: "Candidate Intelligence", subtitle: "A simplified list of all candidates in the pipeline." },
       "/candidates/history": { title: "Candidate History", subtitle: "Comprehensive log and workflow of all candidate evaluations." },
       "/candidates/rejected":{title: "Rejected Candidates",
         subtitle: "Manage and re-evaluate rejected candidates."},
@@ -84,7 +91,18 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
   title: "Bulk Candidate Import",
   subtitle: "Upload multiple resumes and process candidates in bulk.",
 },
+        "/document-verification": {
+  title: "Document Verification & Background Check",
+  subtitle: "Review candidate documents and manage background verification.",
+},
     };
+
+    if (pathname.startsWith("/document-verification/")) {
+      return {
+        title: "Candidate Document Details",
+        subtitle: "Verify uploaded documents and track background checks.",
+      };
+    }
 
     const isCandidateDetails = pathname.startsWith("/candidates/") && 
                                pathname !== "/candidates/evaluation" && 
@@ -126,7 +144,7 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
               <SidebarMenuItem key={item.href}>
                 <SidebarMenuButton 
                   asChild 
-                  isActive={pathname === item.href}
+                  isActive={pathname === item.href || (item.href === "/document-verification" && pathname.startsWith("/document-verification/"))}
                   tooltip={item.title}
                   className="px-4 py-6"
                 >
