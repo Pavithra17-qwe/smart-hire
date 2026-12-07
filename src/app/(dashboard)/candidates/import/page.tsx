@@ -22,7 +22,7 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Upload, Download, Loader2, Inbox, Trash2, FileSpreadsheet, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Upload, Download, Loader2, Inbox, Trash2, FileSpreadsheet, AlertTriangle, RefreshCw, ArrowUpDown } from 'lucide-react';
 
 interface BulkImportedCandidate {
     id: string;
@@ -46,6 +46,40 @@ interface BulkImportedCandidate {
 
 // ── Pagination page-size options (matches Candidate List / Candidate History) ──
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
+
+// ── Sort options ──
+type SortOption = 'date-desc' | 'date-asc' | 'ats-desc' | 'ats-asc' | 'ai-desc' | 'ai-asc';
+const SORT_OPTIONS: { value: SortOption; label: string }[] = [
+    { value: 'date-desc', label: 'Imported Date: Newest First' },
+    { value: 'date-asc', label: 'Imported Date: Oldest First' },
+    { value: 'ats-desc', label: 'ATS Score: High to Low' },
+    { value: 'ats-asc', label: 'ATS Score: Low to High' },
+    { value: 'ai-desc', label: 'AI Interview Score: High to Low' },
+    { value: 'ai-asc', label: 'AI Interview Score: Low to High' },
+];
+
+// AI score only counts once the interview is completed (same rule as AiInterviewReportBadge)
+const aiScoreOf = (c: BulkImportedCandidate): number | null =>
+    typeof c.l1AIScore === 'number' && c.l1AIStatus === 'completed' ? c.l1AIScore : null;
+
+function sortCandidates(list: BulkImportedCandidate[], sort: SortOption): BulkImportedCandidate[] {
+    const dir = sort.endsWith('-asc') ? 1 : -1;
+    const time = (c: BulkImportedCandidate) => (c.createdDate ? c.createdDate.toMillis() : 0);
+    return [...list].sort((a, b) => {
+        if (sort.startsWith('ats')) {
+            return (a.atsScore - b.atsScore) * dir || time(b) - time(a);
+        }
+        if (sort.startsWith('ai')) {
+            const x = aiScoreOf(a), y = aiScoreOf(b);
+            // Candidates without a completed AI interview always go to the bottom
+            if (x === null && y === null) return time(b) - time(a);
+            if (x === null) return 1;
+            if (y === null) return -1;
+            return (x - y) * dir || time(b) - time(a);
+        }
+        return (time(a) - time(b)) * dir;
+    });
+}
 
 function formatImportedDate(ts: Timestamp | null): string {
     if (!ts) return '-';
@@ -98,8 +132,8 @@ function AtsScoreBadge({ score }: { score: number }) {
         score >= 80
             ? '!bg-green-100 !text-green-700'
             : score >= 60
-            ? '!bg-yellow-100 !text-yellow-700'
-            : '!bg-red-100 !text-red-700';
+                ? '!bg-yellow-100 !text-yellow-700'
+                : '!bg-red-100 !text-red-700';
     return <Badge className={color}>{score}</Badge>;
 }
 
@@ -174,8 +208,8 @@ function AiInterviewReportBadge({ candidate }: { candidate: BulkImportedCandidat
             score >= 80
                 ? '!bg-green-100 !text-green-700'
                 : score >= 60
-                ? '!bg-yellow-100 !text-yellow-700'
-                : '!bg-red-100 !text-red-700';
+                    ? '!bg-yellow-100 !text-yellow-700'
+                    : '!bg-red-100 !text-red-700';
         return <Badge className={color}>{score}</Badge>;
     }
 
@@ -220,6 +254,9 @@ export default function BulkCandidateImportPage() {
     // ── Pagination state (mirrors Candidate List / Candidate History) ──────
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
+
+    // ── Sort state ──
+    const [sortBy, setSortBy] = useState<SortOption>('date-desc');
 
     useEffect(() => {
         setIsLoading(true);
@@ -285,6 +322,8 @@ export default function BulkCandidateImportPage() {
         setCurrentPage(prev => (prev > maxPage ? maxPage : prev));
     }, [candidates.length, pageSize]);
 
+    const sortedCandidates = sortCandidates(candidates, sortBy);
+
     const allSelected = candidates.length > 0 && candidates.every(c => selectedIds.has(c.id));
 
     const toggleSelectAll = () => {
@@ -312,8 +351,8 @@ export default function BulkCandidateImportPage() {
         // (same "export everything by default" behavior as Export Screening
         // Results). If some rows are checked, export just those.
         const selected = selectedIds.size > 0
-            ? candidates.filter(c => selectedIds.has(c.id))
-            : candidates;
+            ? sortedCandidates.filter(c => selectedIds.has(c.id))
+            : sortedCandidates;
         const header =
             'Candidate Name,Email,Project,ATS Score,Resume Review Status,Final Status,Reason,AI Summary,Imported Date\n';
         const rows = selected
@@ -343,7 +382,7 @@ export default function BulkCandidateImportPage() {
         }
         try {
             const XLSX = await import('xlsx');
-            const rows = candidates.map(c => ({
+            const rows = sortedCandidates.map(c => ({
                 'Candidate Name': c.candidateName || '-',
                 Email: c.candidateEmail || '-',
                 Project: displayProjectName(c.projectName),
@@ -408,7 +447,7 @@ export default function BulkCandidateImportPage() {
     // ── Pagination derived values ───────────────────────────────────────────
     const totalRecords = candidates.length;
     const totalPages = Math.max(1, Math.ceil(totalRecords / pageSize));
-    const paginatedCandidates = candidates.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+    const paginatedCandidates = sortedCandidates.slice((currentPage - 1) * pageSize, currentPage * pageSize);
     const rangeStart = totalRecords === 0 ? 0 : (currentPage - 1) * pageSize + 1;
     const rangeEnd = Math.min(currentPage * pageSize, totalRecords);
 
@@ -427,6 +466,22 @@ export default function BulkCandidateImportPage() {
                     </Button>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                    <div className="flex items-center gap-2 border rounded-md px-3 h-10 bg-background">
+                        <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
+                        <select
+                            value={sortBy}
+                            onChange={e => {
+                                setSortBy(e.target.value as SortOption);
+                                setCurrentPage(1);
+                            }}
+                            className="text-sm bg-transparent outline-none cursor-pointer"
+                            aria-label="Sort candidates"
+                        >
+                            {SORT_OPTIONS.map(o => (
+                                <option key={o.value} value={o.value}>{o.label}</option>
+                            ))}
+                        </select>
+                    </div>
                     <Button variant="outline" onClick={exportAtsResults}>
                         <Download className="h-4 w-4 mr-2" />
                         Export ATS Results

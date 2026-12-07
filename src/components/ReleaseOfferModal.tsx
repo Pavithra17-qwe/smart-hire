@@ -4,7 +4,7 @@ import {
   X, Eye, Send, FileText, AlertCircle, Calendar, ChevronDown, ChevronUp, User, Mail,
   IndianRupee, Briefcase, ShieldCheck, CheckSquare, Plus, Trash2, Upload, Info, Sparkles, Loader2, GraduationCap,
 } from 'lucide-react';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'; // npm i pdf-lib
+import { PDFDocument, StandardFonts, rgb, type PDFPage, type PDFFont, type PDFImage } from 'pdf-lib'; // npm i pdf-lib
 
 /* ───────────────────────── Types ───────────────────────── */
 
@@ -70,29 +70,29 @@ function buildInitial(candidate: any, actorName: string): ReleaseOfferForm {
   const a = candidate?.offerApprovalForm || {};
   const proj = String(candidate?.projectName || '').replace('—', '').trim();
   return {
-    candidateName:   a.candidateName   || candidate?.candidateName || '',
+    candidateName: a.candidateName || candidate?.candidateName || '',
     totalExperience: a.totalExperience || (candidate?.experience ? `${candidate.experience} years` : ''),
-    noticePeriod:    a.noticePeriod    || candidate?.noticePeriod || '',
-    recruiter:       a.recruiter       || actorName || '',
-    designation:     a.designation     || candidate?.candidateDesignation || '',
-    projectClient:   a.projectClient   || proj,
-    workLocation:    a.workLocationMode || '',
-    workMode:        'Work From Office',
-    employmentType:  a.employmentType  || 'Full-time',
-    joiningDate:     a.joiningDate     || '',
+    noticePeriod: a.noticePeriod || candidate?.noticePeriod || '',
+    recruiter: a.recruiter || actorName || '',
+    designation: a.designation || candidate?.candidateDesignation || '',
+    projectClient: a.projectClient || proj,
+    workLocation: a.workLocationMode || '',
+    workMode: 'Work From Office',
+    employmentType: a.employmentType || 'Full-time',
+    joiningDate: a.joiningDate || '',
     reportingManager: '',
     offerExpiryDate: isoPlusDays(7),
-    currentCtc:      stripLpa(a.currentCtc  || candidate?.currentCtc),
-    expectedCtc:     stripLpa(a.expectedCtc || candidate?.expectedCtc),
-    proposedCtc:     stripLpa(a.proposedCtc),
-    fixed:           stripLpa(a.fixed),
-    variable:        stripLpa(a.variable),
-    otherBenefits:   a.otherBenefits   || '',
+    currentCtc: stripLpa(a.currentCtc || candidate?.currentCtc),
+    expectedCtc: stripLpa(a.expectedCtc || candidate?.expectedCtc),
+    proposedCtc: stripLpa(a.proposedCtc),
+    fixed: stripLpa(a.fixed),
+    variable: stripLpa(a.variable),
+    otherBenefits: a.otherBenefits || '',
     backgroundCheck: a.backgroundCheck || 'Verified',
-    roundsCleared:   a.roundsCleared   || '',
-    finalFeedback:   a.finalFeedback   || '',
-    recommendation:  'Selected',
-    extraDetails:    [],
+    roundsCleared: a.roundsCleared || '',
+    finalFeedback: a.finalFeedback || '',
+    recommendation: 'Selected',
+    extraDetails: [],
   };
 }
 
@@ -255,6 +255,29 @@ const INTERN_COMPANY = {
 // Put these two files in your project's /public/offer-assets/ folder (PNG or JPG). If missing, a text fallback is used.
 const LOGO_URL = '/offer-assets/logo.png';
 const SIGNATURE_URL = '/offer-assets/signature.png';
+// Optional: just the coloured DesiCrew mark. Used next to the "desicrew" wordmark when logo.png is not present.
+const LOGO_ICON_URL = '/offer-assets/logo-icon.png';
+
+// Letterhead brand block: full logo image if present, otherwise [icon] + "desicrew" wordmark + tagline
+function drawBrandHeader(
+  pg: PDFPage,
+  o: { logo: PDFImage | null; icon: PDFImage | null; sans: PDFFont; sansBold: PDFFont; M: number; PH: number }
+) {
+  const { logo, icon, sans, sansBold, M, PH } = o;
+  if (logo) {
+    const k = Math.min(190 / logo.width, 44 / logo.height);
+    pg.drawImage(logo, { x: M - 6, y: PH - 36 - logo.height * k, width: logo.width * k, height: logo.height * k });
+    return;
+  }
+  let x = M;
+  if (icon) {
+    const h = 34, w = (icon.width * h) / icon.height; // icon spans the wordmark + tagline height
+    pg.drawImage(icon, { x, y: PH - 82, width: w, height: h });
+    x += w + 6; // small gap so the icon sits right next to "desicrew"
+  }
+  pg.drawText('desicrew', { x, y: PH - 68, size: 26, font: sans, color: rgb(0.12, 0.25, 0.55) });
+  pg.drawText('People . Process . Technology', { x: x + 2, y: PH - 80, size: 6.5, font: sansBold, color: rgb(0.25, 0.3, 0.38) });
+}
 
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const ordinal = (n: number) => { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
@@ -314,7 +337,7 @@ async function buildInternshipPdf(
   intern: InternDetails,
   duration: string,
   extras: ReleaseOfferForm['extraDetails'],
-  assets: { logo?: Uint8Array | null; signature?: Uint8Array | null } = {}
+  assets: { logo?: Uint8Array | null; icon?: Uint8Array | null; signature?: Uint8Array | null } = {}
 ): Promise<Blob> {
   const C = INTERN_COMPANY;
   const doc = await PDFDocument.create();
@@ -328,6 +351,7 @@ async function buildInternshipPdf(
     try { return bytes[0] === 0x89 ? await doc.embedPng(bytes) : await doc.embedJpg(bytes); } catch { return null; }
   };
   const logo = await embed(assets.logo);
+  const icon = await embed(assets.icon);
   const signature = await embed(assets.signature);
 
   const PW = 595.28, PH = 841.89, M = 60, CW = PW - 2 * M;
@@ -337,13 +361,7 @@ async function buildInternshipPdf(
 
   // Letterhead + footer, repeated on every page (as in the reference letter)
   const frame = (pg: ReturnType<typeof doc.addPage>) => {
-    if (logo) {
-      const k = Math.min(190 / logo.width, 40 / logo.height);
-      pg.drawImage(logo, { x: M - 6, y: PH - 40 - logo.height * k, width: logo.width * k, height: logo.height * k });
-    } else {
-      pg.drawText('desicrew', { x: M, y: PH - 68, size: 26, font: sans, color: rgb(0.12, 0.25, 0.55) });
-      pg.drawText('People . Process . Technology', { x: M + 2, y: PH - 80, size: 6.5, font: sansBold, color: SLATE });
-    }
+    drawBrandHeader(pg, { logo, icon, sans, sansBold, M, PH });
     const centre = (t: string, y: number, size: number, font: typeof sans, color = SLATE) =>
       pg.drawText(t, { x: PW / 2 - font.widthOfTextAtSize(t, size) / 2, y, size, font, color });
     centre(C.footerName, 66, 10.5, sansBold, BLUE);
@@ -497,7 +515,7 @@ async function buildAppointmentPdf(
   addr: Pick<InternDetails, 'addressLine' | 'city' | 'state' | 'pincode'>,
   appt: AppointmentDetails,
   extras: ReleaseOfferForm['extraDetails'],
-  assets: { logo?: Uint8Array | null; signature?: Uint8Array | null } = {}
+  assets: { logo?: Uint8Array | null; icon?: Uint8Array | null; signature?: Uint8Array | null } = {}
 ): Promise<Blob> {
   const C = INTERN_COMPANY;
   const doc = await PDFDocument.create();
@@ -511,6 +529,7 @@ async function buildAppointmentPdf(
     try { return bytes[0] === 0x89 ? await doc.embedPng(bytes) : await doc.embedJpg(bytes); } catch { return null; }
   };
   const logo = await embed(assets.logo);
+  const icon = await embed(assets.icon);
   const signature = await embed(assets.signature);
 
   const PW = 595.28, PH = 841.89, M = 60, CW = PW - 2 * M;
@@ -520,13 +539,7 @@ async function buildAppointmentPdf(
 
   // Letterhead + footer on every page (same as the internship letter)
   const frame = (pg: ReturnType<typeof doc.addPage>) => {
-    if (logo) {
-      const k = Math.min(190 / logo.width, 40 / logo.height);
-      pg.drawImage(logo, { x: M - 6, y: PH - 40 - logo.height * k, width: logo.width * k, height: logo.height * k });
-    } else {
-      pg.drawText('desicrew', { x: M, y: PH - 68, size: 26, font: sans, color: rgb(0.12, 0.25, 0.55) });
-      pg.drawText('People . Process . Technology', { x: M + 2, y: PH - 80, size: 6.5, font: sansBold, color: SLATE });
-    }
+    drawBrandHeader(pg, { logo, icon, sans, sansBold, M, PH });
     const centre = (t: string, y: number, size: number, font: typeof sans, color = SLATE) =>
       pg.drawText(t, { x: PW / 2 - font.widthOfTextAtSize(t, size) / 2, y, size, font, color });
     centre(C.footerName, 66, 10.5, sansBold, BLUE);
@@ -714,7 +727,6 @@ const initialOfferType = (candidate: any): OfferType =>
   candidate?.offerApprovalForm?.employmentType === 'Intern' ? 'Intern' : 'Experienced Employee';
 
 // Address is read from the candidate record if it exists; HR can still edit every part of it.
-// Address is read from the candidate record if it exists; HR can still edit every part of it.
 function buildInternInitial(candidate: any): InternDetails {
   const saved = candidate?.offerApprovalForm?.intern || candidate?.offerApprovalForm?.appointment || {};
   const addrObj = candidate?.address && typeof candidate.address === 'object' ? candidate.address : null;
@@ -724,13 +736,13 @@ function buildInternInitial(candidate: any): InternDetails {
     return '';
   };
   return {
-    addressLine:   saved.addressLine || pick('addressLine', 'addressLine1', 'line1', 'address', 'currentAddress', 'permanentAddress', 'street'),
-    city:          saved.city        || pick('city', 'town'),
-    state:         saved.state       || pick('state'),
-    pincode:       saved.pincode     || pick('pincode', 'pinCode', 'pin', 'postalCode', 'zip', 'zipCode'), // ← changed
-    startDate:     saved.startDate   || '',
-    endDate:       saved.endDate     || '',
-    workingHours:  saved.workingHours || '',
+    addressLine: saved.addressLine || pick('addressLine', 'addressLine1', 'line1', 'address', 'currentAddress', 'permanentAddress', 'street'),
+    city: saved.city || pick('city', 'town'),
+    state: saved.state || pick('state'),
+    pincode: saved.pincode || pick('pincode', 'pinCode', 'pin', 'postalCode', 'zip', 'zipCode'), // ← changed
+    startDate: saved.startDate || '',
+    endDate: saved.endDate || '',
+    workingHours: saved.workingHours || '',
     monthlyStipend: String(saved.monthlyStipend || '').replace(/[^0-9.]/g, ''),
   };
 }
@@ -739,7 +751,7 @@ function buildAppointmentInitial(candidate: any): AppointmentDetails {
   const saved = candidate?.offerApprovalForm?.appointment || {};
   return {
     reportingManagerDesignation: saved.reportingManagerDesignation || '',
-    reportingManagerOrg:         saved.reportingManagerOrg || '',
+    reportingManagerOrg: saved.reportingManagerOrg || '',
   };
 }
 
@@ -962,35 +974,35 @@ const ReleaseOfferModal: React.FC<{
     const e: Record<string, string> = {};
     // "To" address: needed on both the internship and the appointment letter
     if (!intern.addressLine.trim()) e.addressLine = 'Address is required.';
-    if (!intern.city.trim())        e.city = 'City is required.';
-    if (!intern.state.trim())       e.state = 'State is required.';
-    if (!intern.pincode.trim())     e.pincode = 'Pincode is required.';
+    if (!intern.city.trim()) e.city = 'City is required.';
+    if (!intern.state.trim()) e.state = 'State is required.';
+    if (!intern.pincode.trim()) e.pincode = 'Pincode is required.';
     else if (!/^\d{6}$/.test(intern.pincode.trim())) e.pincode = 'Enter a valid 6-digit pincode.';
     if (!isIntern) {
-      if (!f.reportingManager.trim())                e.reportingManager = 'Reporting manager is required.';
+      if (!f.reportingManager.trim()) e.reportingManager = 'Reporting manager is required.';
       if (!appt.reportingManagerDesignation.trim()) e.reportingManagerDesignation = 'Reporting manager designation is required.';
     }
     if (isIntern) {
-      if (!intern.startDate)         e.startDate = 'Start date is required.';
-      if (!intern.endDate)            e.endDate = 'End date is required.';
+      if (!intern.startDate) e.startDate = 'Start date is required.';
+      if (!intern.endDate) e.endDate = 'End date is required.';
       else if (intern.startDate && intern.endDate < intern.startDate) e.endDate = 'End date cannot be earlier than the start date.';
-      if (!internDuration)            e.duration = 'Duration is required (set valid start and end dates).';
+      if (!internDuration) e.duration = 'Duration is required (set valid start and end dates).';
       if (!intern.workingHours.trim()) e.workingHours = 'Working hours / time period is required.';
       if (!(Number(intern.monthlyStipend) > 0)) e.monthlyStipend = 'Monthly stipend is required.';
-      if (!f.joiningDate)             e.joiningDate = 'Date of joining is required.';
+      if (!f.joiningDate) e.joiningDate = 'Date of joining is required.';
       else if (intern.startDate && intern.endDate && !e.endDate && (f.joiningDate < intern.startDate || f.joiningDate > intern.endDate))
         e.joiningDate = 'Date of joining must fall within the internship period.';
     }
     setFe(e);
 
-    if (!f.candidateName.trim())    return fail('Candidate name is required.');
-    if (!f.totalExperience.trim())  return fail('Total experience is required.');
-    if (!f.noticePeriod.trim())     return fail('Notice period is required.');
-    if (!f.designation.trim())      return fail('Designation is required.');
-    if (!f.workLocation.trim())     return fail('Work location is required.');
-    if (!f.workMode)                return fail('Work mode is required.');
+    if (!f.candidateName.trim()) return fail('Candidate name is required.');
+    if (!f.totalExperience.trim()) return fail('Total experience is required.');
+    if (!f.noticePeriod.trim()) return fail('Notice period is required.');
+    if (!f.designation.trim()) return fail('Designation is required.');
+    if (!f.workLocation.trim()) return fail('Work location is required.');
+    if (!f.workMode) return fail('Work mode is required.');
     if (!f.offerExpiryDate || f.offerExpiryDate < today) return fail('Offer response deadline must be today or later.');
-    if (Object.keys(e).length)      return fail(`Please complete the highlighted ${isIntern ? 'internship' : 'appointment letter'} fields.`);
+    if (Object.keys(e).length) return fail(`Please complete the highlighted ${isIntern ? 'internship' : 'appointment letter'} fields.`);
 
     // Extra rows: a value without a label is an error; fully empty rows are ignored
     const extraDetails: ReleaseOfferForm['extraDetails'] = [];
@@ -1020,13 +1032,13 @@ const ReleaseOfferModal: React.FC<{
     if (v.error) return setErr(v.error);
     setGenerating(true); setErr('');
     try {
+      const [logo, icon, signature] = await Promise.all([
+        loadImageBytes(LOGO_URL), loadImageBytes(LOGO_ICON_URL), loadImageBytes(SIGNATURE_URL),
+      ]);
+      const assets = { logo, icon, signature };
       const blob = isIntern
-        ? await buildInternshipPdf(f, intern, internDuration, v.extraDetails, {
-            logo: await loadImageBytes(LOGO_URL), signature: await loadImageBytes(SIGNATURE_URL),
-          })
-        : await buildAppointmentPdf(f, intern, appt, v.extraDetails, {
-            logo: await loadImageBytes(LOGO_URL), signature: await loadImageBytes(SIGNATURE_URL),
-          });
+        ? await buildInternshipPdf(f, intern, internDuration, v.extraDetails, assets)
+        : await buildAppointmentPdf(f, intern, appt, v.extraDetails, assets);
       if (blob.size > MAX_BYTES) throw new Error('Generated offer letter is larger than 4 MB.');
       const safeName = f.candidateName.trim().replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'Candidate';
       setFile(new File([blob], `${isIntern ? 'Internship_Offer_Letter' : 'Appointment_Letter'}_${safeName}.pdf`, { type: 'application/pdf' }));
