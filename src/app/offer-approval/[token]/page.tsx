@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 type Info = {
   candidateName: string; designation: string; approverName: string; approverRole: string;
   myDecision: string | null; overall: string;
+  isCandidate?: boolean; ctc?: string; // only for the candidate's CTC link
 };
 
 export default function OfferApprovalPage({ params }: { params: Promise<{ token: string }> }) {
@@ -50,11 +51,12 @@ export default function OfferApprovalPage({ params }: { params: Promise<{ token:
       <div style={wrap}><div style={card}>
         <h2 style={{ margin: '0 0 8px', color: ok ? '#059669' : '#DC2626' }}>{ok ? '✓ Approval recorded' : '✕ Rejection recorded'}</h2>
         <p style={{ color: '#374151' }}>
-          Thank you, {info.approverName}. Your response for <strong>{info.candidateName}</strong> has been saved.{' '}
-          {done.overall === 'Approved' && 'Both approvals are in — HR can now proceed with the offer.'}
-          {done.overall === 'Rejected' && 'The candidate has been marked as rejected.'}
-          {done.overall === 'Pending' && (done.approver === 'avp'
-            ? 'HR will now request the Business Head’s approval.'
+          Thank you, {info.approverName}. Your response{info.isCandidate ? '' : <> for <strong>{info.candidateName}</strong></>} has been saved.{' '}
+          {info.isCandidate && (ok ? 'Our HR team will get back to you with the next steps.' : 'Our HR team has been informed.')}
+          {!info.isCandidate && done.overall === 'Approved' && 'All approvals are in — HR can now proceed with the offer.'}
+          {!info.isCandidate && done.overall === 'Rejected' && 'The candidate has been marked as rejected.'}
+          {!info.isCandidate && done.overall === 'Pending' && (done.approver === 'avp'
+            ? 'HR will now share the proposed CTC with the candidate.'
             : 'We are waiting for the other approver.')}
         </p>
       </div></div>
@@ -67,7 +69,7 @@ export default function OfferApprovalPage({ params }: { params: Promise<{ token:
         <h2 style={{ margin: '0 0 8px' }}>No action needed</h2>
         <p style={{ color: '#374151' }}>
           {info.myDecision
-            ? `You have already responded (${info.myDecision}) for ${info.candidateName}.`
+            ? `You have already responded (${info.myDecision})${info.isCandidate ? '' : ` for ${info.candidateName}`}.`
             : `This request for ${info.candidateName} has already been ${info.overall.toLowerCase()}.`}
         </p>
       </div></div>
@@ -76,17 +78,25 @@ export default function OfferApprovalPage({ params }: { params: Promise<{ token:
 
   return (
     <div style={wrap}><div style={card}>
-      <p style={{ margin: 0, fontSize: 12, color: '#6B7280' }}>Offer approval · {info.approverRole}</p>
+      <p style={{ margin: 0, fontSize: 12, color: '#6B7280' }}>{info.isCandidate ? 'Proposed compensation' : `Offer approval · ${info.approverRole}`}</p>
       <h2 style={{ margin: '4px 0 2px' }}>{info.candidateName}</h2>
       <p style={{ margin: '0 0 18px', color: '#6B7280' }}>{info.designation}</p>
+
+      {info.isCandidate && (
+        <div style={{ background: '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: 12, fontSize: 14, marginBottom: 16 }}>
+          <strong>Proposed annual CTC:</strong> {info.ctc || '—'}
+        </div>
+      )}
 
       <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
         {(['approve', 'reject'] as const).map(m => (
           <button key={m} onClick={() => { setMode(m); setError(''); }}
-            style={{ flex: 1, padding: '10px 0', borderRadius: 8, fontWeight: 700, cursor: 'pointer',
+            style={{
+              flex: 1, padding: '10px 0', borderRadius: 8, fontWeight: 700, cursor: 'pointer',
               border: `2px solid ${m === 'approve' ? '#059669' : '#DC2626'}`,
               background: mode === m ? (m === 'approve' ? '#059669' : '#DC2626') : 'white',
-              color: mode === m ? 'white' : (m === 'approve' ? '#059669' : '#DC2626') }}>
+              color: mode === m ? 'white' : (m === 'approve' ? '#059669' : '#DC2626')
+            }}>
             {m === 'approve' ? '✓ Approve' : '✕ Reject'}
           </button>
         ))}
@@ -96,16 +106,18 @@ export default function OfferApprovalPage({ params }: { params: Promise<{ token:
         <>
           <p style={{ fontSize: 12, fontWeight: 600, color: '#374151', margin: '0 0 6px' }}>Reason for rejection <span style={{ color: '#DC2626' }}>*</span></p>
           <textarea value={reason} onChange={e => { setReason(e.target.value); setError(''); }} rows={4}
-            placeholder="Please explain why the offer is being rejected…"
+            placeholder={info.isCandidate ? 'Please tell us why, for example the CTC you are expecting…' : 'Please explain why the offer is being rejected…'}
             style={{ width: '100%', borderRadius: 8, border: '1px solid #E5E7EB', padding: 10, fontSize: 13, boxSizing: 'border-box' }} />
         </>
       )}
-      {mode === 'approve' && <p style={{ color: '#374151', fontSize: 13 }}>Confirm approval to proceed with offer letter generation.</p>}
+      {mode === 'approve' && <p style={{ color: '#374151', fontSize: 13 }}>{info.isCandidate ? 'Confirm that you agree to the proposed CTC. The official offer letter will follow after our internal approval.' : 'Confirm approval to proceed with offer letter generation.'}</p>}
 
       {error && <p style={{ color: '#DC2626', fontSize: 12 }}>{error}</p>}
       <button onClick={submit} disabled={busy}
-        style={{ marginTop: 14, width: '100%', padding: '12px 0', borderRadius: 8, border: 'none', fontWeight: 700, color: 'white',
-          background: mode === 'approve' ? '#059669' : '#DC2626', cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.7 : 1 }}>
+        style={{
+          marginTop: 14, width: '100%', padding: '12px 0', borderRadius: 8, border: 'none', fontWeight: 700, color: 'white',
+          background: mode === 'approve' ? '#059669' : '#DC2626', cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.7 : 1
+        }}>
         {busy ? 'Submitting…' : mode === 'approve' ? 'Confirm Approval' : 'Confirm Rejection'}
       </button>
     </div></div>

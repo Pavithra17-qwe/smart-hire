@@ -29,7 +29,43 @@ export type OnboardingSetupForm = {
   supportEmails: string[];    // all support emails as a list
   managerName: string;        // optional
   managerEmail: string;       // optional
+  deviceSpec: DeviceSpec;     // laptop / desktop for the IT team
 };
+
+export type DeviceItem = {
+  deviceType: string;
+  os: string;
+  processor: string;
+  ram: string;
+  storage: string;
+  notes: string;
+};
+
+export type DeviceSpec = {
+  mode: 'Default' | 'Custom';  // Default = standard company configuration
+  devices?: DeviceItem[];      // Custom only — one entry per device (laptop, phone, …)
+};
+
+const DEVICE_TYPES = ['Laptop', 'Desktop', 'Mobile'];
+// Options depend on the device type (a phone has different OS / RAM / storage choices)
+const SPEC_OPTIONS: Record<'computer' | 'mobile', { os: string[]; ram: string[]; storage: string[]; processor: string }> = {
+  computer: {
+    os: ['Windows', 'macOS', 'Linux'],
+    ram: ['8 GB', '16 GB', '32 GB', '64 GB'],
+    storage: ['256 GB SSD', '512 GB SSD', '1 TB SSD', '2 TB SSD'],
+    processor: 'e.g. Intel Core i7 / Apple M3',
+  },
+  mobile: {
+    os: ['Android', 'iOS'],
+    ram: ['4 GB', '6 GB', '8 GB', '12 GB'],
+    storage: ['64 GB', '128 GB', '256 GB', '512 GB'],
+    processor: 'e.g. Snapdragon 8 Gen 3 / Apple A17',
+  },
+};
+const specFor = (deviceType: string) => SPEC_OPTIONS[deviceType === 'Mobile' ? 'mobile' : 'computer'];
+const EMPTY_CUSTOM: DeviceItem = { deviceType: '', os: '', processor: '', ram: '', storage: '', notes: '' };
+type DeviceRow = DeviceItem & { id: string };
+const newDevice = (): DeviceRow => ({ id: Math.random().toString(36).slice(2, 9), ...EMPTY_CUSTOM });
 
 const EMAIL_RE = /^\S+@\S+\.\S+$/;
 const ACCENT = '#4F46E5';
@@ -65,6 +101,23 @@ const Field: React.FC<{
         style={inputStyle}
       />
     </div>
+  </div>
+);
+
+// Native dropdown styled like the inputs
+const SelectField: React.FC<{
+  label: string; required?: boolean; value: string; options: string[]; placeholder?: string; onChange: (v: string) => void;
+}> = ({ label, required, value, options, placeholder = 'Select', onChange }) => (
+  <div style={{ marginBottom: '12px' }}>
+    <p style={lbl}>{label} {required && <span style={{ color: '#DC2626' }}>*</span>}</p>
+    <select
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      style={{ width: '100%', height: '40px', border: '1px solid #E5E7EB', borderRadius: '8px', padding: '0 10px', fontSize: '14px', background: 'white', color: value ? '#111827' : '#6B7280', cursor: 'pointer' }}
+    >
+      {placeholder && <option value="">{placeholder}</option>}
+      {options.map(o => <option key={o} value={o}>{o}</option>)}
+    </select>
   </div>
 );
 
@@ -122,15 +175,17 @@ const OnboardingSetupModal: React.FC<{
   const c: any = candidate;
   const od = c.offerDetails || {};
 
-  const [itEmails, setItEmails]           = useState<string[]>(['']);
-  const [hrName, setHrName]               = useState('');
-  const [hrEmails, setHrEmails]           = useState<string[]>(['']);
+  const [itEmails, setItEmails] = useState<string[]>(['']);
+  const [hrName, setHrName] = useState('');
+  const [hrEmails, setHrEmails] = useState<string[]>(['']);
   const [supportEmails, setSupportEmails] = useState<string[]>(['']);
-  const [joiningDate, setJoiningDate]   = useState('');
-  const [managerName, setManagerName]   = useState('');
+  const [joiningDate, setJoiningDate] = useState('');
+  const [managerName, setManagerName] = useState('');
   const [managerEmail, setManagerEmail] = useState('');
-  const [err, setErr]                   = useState('');
-  const [sending, setSending]           = useState(false);
+  const [deviceMode, setDeviceMode] = useState<DeviceSpec['mode']>('Default');
+  const [devices, setDevices] = useState<DeviceRow[]>([newDevice()]);
+  const [err, setErr] = useState('');
+  const [sending, setSending] = useState(false);
 
   // Reset every time the modal opens; pre-fill the (optional) manager name from the offer
   useEffect(() => {
@@ -140,30 +195,55 @@ const OnboardingSetupModal: React.FC<{
     setJoiningDate('');
     setManagerName(od.reportingManager || '');
     setManagerEmail('');
+    setDeviceMode('Default'); setDevices([newDevice()]);
     setErr(''); setSending(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   if (!open) return null;
 
-  const name        = c.candidateName || '';
-  const email       = c.candidateEmail || '';
-  const phone       = c.phoneNumber || c.candidatePhone || c.phone || '';
+  const name = c.candidateName || '';
+  const email = c.candidateEmail || '';
+  const phone = c.phoneNumber || c.candidatePhone || c.phone || '';
   const designation = od.designation || c.candidateDesignation || '';
-  const project     = c.projectName && c.projectName !== '—' ? c.projectName : '';
-  const minDate     = todayISO();
+  const project = c.projectName && c.projectName !== '—' ? c.projectName : '';
+  const minDate = todayISO();
+  const setDeviceField = (id: string, k: keyof DeviceItem) => (v: string) => {
+    setDevices(ds => ds.map(d => (d.id === id ? { ...d, [k]: v } : d)));
+    setErr('');
+  };
+  // Changing Laptop/Desktop ↔ Mobile clears choices that don't apply to the new type
+  const setDeviceType = (id: string) => (v: string) => {
+    const o = specFor(v);
+    setDevices(ds => ds.map(d => (d.id !== id ? d : {
+      ...d, deviceType: v,
+      os: o.os.includes(d.os) ? d.os : '',
+      ram: o.ram.includes(d.ram) ? d.ram : '',
+      storage: o.storage.includes(d.storage) ? d.storage : '',
+    })));
+    setErr('');
+  };
+  const addDevice = () => setDevices(ds => [...ds, newDevice()]);
+  const removeDevice = (id: string) => setDevices(ds => (ds.length > 1 ? ds.filter(d => d.id !== id) : ds));
 
   const handleSend = async () => {
-    if (!hrName.trim())                         { setErr('HR name is required.'); return; }
+    if (!hrName.trim()) { setErr('HR name is required.'); return; }
     const hr = checkEmails(hrEmails, 'HR');
-    if (hr.error)                               { setErr(hr.error); return; }
+    if (hr.error) { setErr(hr.error); return; }
     const support = checkEmails(supportEmails, 'support');
-    if (support.error)                          { setErr(support.error); return; }
+    if (support.error) { setErr(support.error); return; }
     const it = checkEmails(itEmails, 'IT team');
-    if (it.error)                               { setErr(it.error); return; }
-    if (!joiningDate)                           { setErr('Joining date is required.'); return; }
-    if (joiningDate < minDate)                  { setErr('Joining date cannot be in the past.'); return; }
+    if (it.error) { setErr(it.error); return; }
+    if (!joiningDate) { setErr('Joining date is required.'); return; }
+    if (joiningDate < minDate) { setErr('Joining date cannot be in the past.'); return; }
     if (managerEmail.trim() && !EMAIL_RE.test(managerEmail.trim())) { setErr('Enter a valid reporting manager email, or leave it empty.'); return; }
+    if (deviceMode === 'Custom') {
+      const i = devices.findIndex(d => !d.deviceType || !d.os);
+      if (i >= 0) {
+        setErr(`Device ${i + 1}: select the ${!devices[i].deviceType ? 'device type' : 'operating system'}.`);
+        return;
+      }
+    }
 
     setErr('');
     setSending(true);
@@ -188,6 +268,12 @@ const OnboardingSetupModal: React.FC<{
         supportEmails: support.list,
         managerName: managerName.trim(),
         managerEmail: managerEmail.trim(),
+        deviceSpec: deviceMode === 'Custom'
+          ? {
+            mode: 'Custom',
+            devices: devices.map(({ id, ...d }) => ({ ...d, processor: d.processor.trim(), notes: d.notes.trim() })),
+          }
+          : { mode: 'Default' },
       });
       onClose();
     } catch (e: any) {
@@ -273,6 +359,52 @@ const OnboardingSetupModal: React.FC<{
             {sectionHeader(<Laptop className="h-4 w-4" />, 'IT Team Details')}
             <div style={{ padding: '14px 16px 4px' }}>
               <EmailList label="IT Team Email" values={itEmails} placeholder="e.g. it.team@company.com" disabled={sending} onChange={v => { setItEmails(v); setErr(''); }} />
+
+              <SelectField label="Device Specification" required value={deviceMode} options={['Default', 'Custom']} placeholder=""
+                onChange={v => { setDeviceMode(v as DeviceSpec['mode']); setErr(''); }} />
+              {deviceMode === 'Default' ? (
+                <p style={{ fontSize: '12px', color: '#6B7280', margin: '-4px 0 12px' }}>The standard company device configuration will be requested.</p>
+              ) : (
+                <>
+                  {devices.map((d, i) => {
+                    const spec = specFor(d.deviceType);
+                    return (
+                      <div key={d.id} style={{ border: `1px dashed ${BORDER}`, borderRadius: '8px', padding: '10px 12px 0', marginBottom: '10px', background: '#FAFAFF' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                          <p style={{ fontSize: '12px', fontWeight: 700, color: ACCENT, margin: 0 }}>Device {i + 1}{d.deviceType ? ` · ${d.deviceType}` : ''}</p>
+                          {devices.length > 1 && (
+                            <button type="button" onClick={() => removeDevice(d.id)} aria-label={`Remove device ${i + 1}`} disabled={sending}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '2px', display: 'flex' }}>
+                              <Trash2 className="h-4 w-4" style={{ color: '#DC2626' }} />
+                            </button>
+                          )}
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', columnGap: '10px' }}>
+                          <SelectField label="Device Type" required value={d.deviceType} options={DEVICE_TYPES} onChange={setDeviceType(d.id)} />
+                          <SelectField label="Operating System" required value={d.os} options={spec.os} onChange={setDeviceField(d.id, 'os')} />
+                          <SelectField label="RAM" value={d.ram} options={spec.ram} onChange={setDeviceField(d.id, 'ram')} />
+                          <SelectField label="Storage" value={d.storage} options={spec.storage} onChange={setDeviceField(d.id, 'storage')} />
+                        </div>
+                        <Field label="Processor" value={d.processor} placeholder={spec.processor} onChange={setDeviceField(d.id, 'processor')} />
+                        <div style={{ marginBottom: '12px' }}>
+                          <p style={lbl}>Additional Software / Accessories</p>
+                          <textarea
+                            value={d.notes}
+                            onChange={e => setDeviceField(d.id, 'notes')(e.target.value)}
+                            maxLength={500}
+                            placeholder={d.deviceType === 'Mobile' ? 'e.g. SIM card, test apps, phone case' : 'e.g. VS Code, Docker, second monitor, headset'}
+                            style={{ width: '100%', minHeight: '64px', border: '1px solid #E5E7EB', borderRadius: '8px', padding: '8px 10px', fontSize: '14px', resize: 'vertical', boxSizing: 'border-box', fontFamily: 'inherit' }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <button type="button" onClick={addDevice} disabled={sending}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', background: 'none', border: 'none', color: ACCENT, fontSize: '12px', fontWeight: 600, cursor: 'pointer', padding: '2px 0', marginBottom: '12px' }}>
+                    <Plus className="h-4 w-4" /> Add another device
+                  </button>
+                </>
+              )}
             </div>
           </div>
 

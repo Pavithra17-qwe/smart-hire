@@ -2,16 +2,22 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import { EMAIL_RE, newApprovalToken, sendApprovalEmail } from '@/lib/offerApprovalEmail';
+import { serverErrorResponse } from '@/lib/serverError';
 
 export const runtime = 'nodejs';
 
 /*
- * Step 2 of the sequential approval: after the AVP approves, HR enters the Business Head.
+ * Step 3 of the sequential approval: after the AVP and the candidate approve, HR enters the Business Head.
  * POST { candidateId, bhName, bhEmail, replyTo?, hrName? }
  * Can be called again (before the Business Head responds) to correct the email / resend —
  * the previous Business Head link stops working.
  */
 export async function POST(req: NextRequest) {
+  try { return await handlePost(req); }
+  catch (err) { return serverErrorResponse('offer-approval/send-bh', err); }
+}
+
+async function handlePost(req: NextRequest) {
   // ── Auth: HR only ──
   let uid = '';
   let hrEmail = '';
@@ -51,6 +57,8 @@ export async function POST(req: NextRequest) {
       if (!oa) throw new Error('409:No approval request exists for this candidate.');
       if (oa.status !== 'Pending') throw new Error(`409:This approval request has already been ${String(oa.status).toLowerCase()}.`);
       if (oa.avp?.decision !== 'Approved') throw new Error('409:The AVP has not approved this offer yet.');
+      // Requests already sent to the Business Head before the candidate step existed can still be resent
+      if (oa.candidate?.decision !== 'Approved' && !oa.bh?.email) throw new Error('409:The candidate has not accepted the proposed CTC yet.');
       if (oa.bh?.decision) throw new Error(`409:The Business Head has already responded (${oa.bh.decision}).`);
 
       form = oa.form || c.offerApprovalForm || {};

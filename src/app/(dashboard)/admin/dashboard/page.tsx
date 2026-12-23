@@ -17,10 +17,11 @@ import { type CarouselApi } from "@/components/ui/carousel";
 import {
   XCircle, Users, CalendarDays, Clock, ArrowUpRight, CheckCircle2,
   TrendingDown, Activity, BarChart3, PieChart as PieIcon,
-  Loader2, ShieldCheck,ChevronLeft, ChevronRight, UserCog, Building2,
+  Loader2, ShieldCheck, ChevronLeft, ChevronRight, UserCog, Building2,
   Layers, Briefcase, FileText
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { getScreeningDisplayStatus } from "@/lib/screeningStatus";
 import {
   Carousel, CarouselContent, CarouselItem,
   CarouselNext, CarouselPrevious,
@@ -29,7 +30,7 @@ import {
 // ─── ROUTES ───────────────────────────────────────────────────────────────────
 const ROUTES = {
   candidateHistory: "/candidates/history",
-  userManagement:   "/admin/users",
+  userManagement: "/admin/users",
   jobRequisitions: "/admin/job-requisitions",
   requirements: "/agency/requirements",
 };
@@ -53,15 +54,15 @@ function buildIdsUrl(base: string, ids: string[]) {
 
 // ─── CHART CONFIGS ────────────────────────────────────────────────────────────
 const pipelineConfig = {
-  l1:        { label: "L1 Selected", color: "#6366F1" },
-  l2:        { label: "L2 Selected", color: "#3B82F6" },
-  hr:        { label: "HR Selected", color: "#F59E0B" },
-  completed: { label: "Completed",   color: "#10B981" },
+  l1: { label: "L1 Selected", color: "#6366F1" },
+  l2: { label: "L2 Selected", color: "#3B82F6" },
+  hr: { label: "HR Selected", color: "#F59E0B" },
+  completed: { label: "Completed", color: "#10B981" },
 } satisfies ChartConfig;
 
 const trendConfig = {
   evaluations: { label: "Evaluated", color: "hsl(var(--primary))" },
-  hires:       { label: "Hires",     color: "#10B981" },
+  hires: { label: "Hires", color: "#10B981" },
 } satisfies ChartConfig;
 
 interface MonthlyData {
@@ -71,44 +72,51 @@ interface MonthlyData {
 
 function normalizeStatus(s: any): string {
   const v = (s || "").toLowerCase().trim();
-  if (v === "accepted")    return "Accepted";
-  if (v === "selected")    return "Selected";
-  if (v === "rejected")    return "Rejected";
-  if (v === "scheduled")   return "Scheduled";
+  if (v === "accepted") return "Accepted";
+  if (v === "selected") return "Selected";
+  if (v === "rejected") return "Rejected";
+  if (v === "scheduled") return "Scheduled";
   if (v === "rescheduled") return "Rescheduled";
-  if (v === "pending")     return "Pending";
-  if (v === "locked")      return "Locked";
-  if (v === "released")    return "Released";
-  if (v === "completed")   return "Completed";
+  if (v === "pending") return "Pending";
+  if (v === "locked") return "Locked";
+  if (v === "released") return "Released";
+  if (v === "completed") return "Completed";
   if (v === "in progress") return "In Progress";
-  if (v === "on hold")     return "On Hold";
-  if (v === "expired")     return "Expired";
+  if (v === "on hold") return "On Hold";
+  if (v === "expired") return "Expired";
+  if (v === "uploaded") return "Uploaded";
+  if (v === "verified") return "Verified";
+  if (v === "joined") return "Joined";
+  if (v === "not joined") return "Not Joined";
+  if (v === "interview submitted") return "Interview Submitted";
+  if (v === "needs manual review") return "Needs Manual Review";
   return s || "Pending";
 }
 
-// ─── STAGE PROGRESSION HELPER (copied verbatim from HR Dashboard) ───────────
-// This is the SAME derivation the HR Dashboard uses to decide a candidate's
-// single "current stage" so they're counted in exactly one status bucket
-// instead of every stage they've historically passed through. It is used
-// ONLY by the Interview Stage Breakdown below — nothing else on this page
-// reads from it, so Pipeline Progress, the donut, and the Panel Users card
-// keep their existing (unrelated) counting untouched.
+// ─── STAGE PROGRESSION HELPER (same as HR Dashboard) ─────────────────────────
+// Places each candidate in exactly ONE stage/status bucket (their current
+// stage). Used ONLY by the Interview Stage Breakdown — Pipeline Progress, the
+// donut and the Panel Users card keep their existing counting.
 //
 // FIELD MAPPING (matches HR Dashboard / Candidate History exactly):
-//   Screening Status (AI Screening Round) → l1Status
-//   L1 Status (L1 Interview)              → l2Status
-//   L2 Status (L2 Interview)              → l2ManagerStatus
-const STAGE_ORDER = ["resume", "screening", "l1", "l2", "hr", "offer"] as const;
+//   Screening (AI Screening Round) → l1Status (derived display status)
+//   L1 Interview                   → l2Status
+//   L2 Interview                   → l2ManagerStatus
+//   Document Verification          → documentStatus
+//   Onboarding                     → onboardingStatus
+const STAGE_ORDER = ["resume", "screening", "l1", "l2", "hr", "document", "offer", "onboarding"] as const;
 type StageKey = typeof STAGE_ORDER[number];
 
 function getCandidateProgress(c: any) {
   const statuses: Record<StageKey, string> = {
     resume: c.resumeReviewStatus || "Pending",
-    screening: c.l1Status || "Pending",
+    screening: c.screeningDisplayStatus || c.l1Status || "Pending",
     l1: c.l2Status || "Pending",
     l2: c.l2ManagerStatus || "Pending",
     hr: c.hrStatus || "Pending",
+    document: c.documentStatus || "Locked",
     offer: c.offerStatus || "Pending",
+    onboarding: c.onboardingStatus || "Locked",
   };
   const isPassed: Record<StageKey, (s: string) => boolean> = {
     resume: s => s === "Accepted",
@@ -116,7 +124,12 @@ function getCandidateProgress(c: any) {
     l1: s => s === "Selected",
     l2: s => s === "Selected",
     hr: s => s === "Selected",
-    offer: s => s === "Released" || s === "Accepted",
+    // "Locked" only happens for older candidates who passed HR before this
+    // stage existed, so they are treated as having skipped it.
+    document: s => s === "Verified" || s === "Locked",
+    // Accepted offers stay in the Offer column until onboarding actually starts.
+    offer: s => s === "Accepted" && statuses.onboarding !== "Locked",
+    onboarding: s => s === "Joined",
   };
 
   let lastPassedIdx = -1;
@@ -128,10 +141,56 @@ function getCandidateProgress(c: any) {
   const currentIdx = Math.min(lastPassedIdx + 1, STAGE_ORDER.length - 1);
 
   return {
+    currentIdx,
     currentKey: STAGE_ORDER[currentIdx],
     currentStatus: statuses[STAGE_ORDER[currentIdx]],
   };
 }
+
+// ─── ROUND-WISE REJECTION RATE ───────────────────────────────────────────────
+// For each round: Rejection rate = candidates rejected at that round ÷ candidates
+// who reached that round (are in it now or have already passed it).
+// Uses the same "current stage" logic as the Interview Stage Breakdown.
+const REJECTION_ROUNDS: { key: StageKey; label: string; rejectStatus: string }[] = [
+  { key: "resume", label: "AI Resume Review", rejectStatus: "Rejected" },
+  { key: "screening", label: "AI Screening", rejectStatus: "Rejected" },
+  { key: "l1", label: "L1 Interview", rejectStatus: "Rejected" },
+  { key: "l2", label: "L2 Interview", rejectStatus: "Rejected" },
+  { key: "hr", label: "HR Round", rejectStatus: "Rejected" },
+  { key: "document", label: "Doc Verification", rejectStatus: "Rejected" },
+  { key: "offer", label: "Offer Stage", rejectStatus: "Rejected" },
+  { key: "onboarding", label: "Onboarding", rejectStatus: "Not Joined" },
+];
+
+function rateTone(rate: number) {
+  if (rate >= 40) return { bar: "bg-rose-500", text: "text-rose-600", chip: "bg-rose-50 text-rose-700 border-rose-200" };
+  if (rate >= 20) return { bar: "bg-amber-500", text: "text-amber-600", chip: "bg-amber-50 text-amber-700 border-amber-200" };
+  return { bar: "bg-emerald-500", text: "text-emerald-600", chip: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+}
+
+// Every stage/status bucket shown in the Interview Stage Breakdown (same as HR Dashboard)
+const BREAKDOWN_BUCKETS: Record<string, [StageKey, string]> = {
+  resumeRejected: ["resume", "Rejected"], resumeOnHold: ["resume", "On Hold"], resumePending: ["resume", "Pending"],
+
+  screeningScheduled: ["screening", "Scheduled"], screeningInProgress: ["screening", "In Progress"],
+  screeningSubmitted: ["screening", "Interview Submitted"], screeningNeedsReview: ["screening", "Needs Manual Review"],
+  screeningRescheduled: ["screening", "Rescheduled"], screeningExpired: ["screening", "Expired"],
+  screeningOnHold: ["screening", "On Hold"], screeningRejected: ["screening", "Rejected"],
+
+  l1Scheduled: ["l1", "Scheduled"], l1Rejected: ["l1", "Rejected"], l1OnHold: ["l1", "On Hold"], l1Pending: ["l1", "Pending"],
+  l2Scheduled: ["l2", "Scheduled"], l2Rejected: ["l2", "Rejected"], l2OnHold: ["l2", "On Hold"], l2Pending: ["l2", "Pending"],
+  hrScheduled: ["hr", "Scheduled"], hrRejected: ["hr", "Rejected"], hrOnHold: ["hr", "On Hold"], hrPending: ["hr", "Pending"],
+
+  docPending: ["document", "Pending"], docUploaded: ["document", "Uploaded"],
+  docRejected: ["document", "Rejected"], docOnHold: ["document", "On Hold"],
+
+  offerAwaitingApproval: ["offer", "Locked"], offerPending: ["offer", "Pending"], offerReleased: ["offer", "Released"],
+  offerAccepted: ["offer", "Accepted"], offerRejected: ["offer", "Rejected"], offerOnHold: ["offer", "On Hold"],
+
+  onboardingPending: ["onboarding", "Pending"], onboardingInProgress: ["onboarding", "In Progress"],
+  onboardingJoined: ["onboarding", "Joined"], onboardingNotJoined: ["onboarding", "Not Joined"],
+  onboardingOnHold: ["onboarding", "On Hold"],
+};
 
 // ─── SUB-COMPONENTS ───────────────────────────────────────────────────────────
 function SectionLabel({ children }: { children: React.ReactNode }) {
@@ -172,8 +231,8 @@ function StageCol({ title, accent, items }: {
 }) {
   return (
     <div className="space-y-2">
-      <div className={cn("px-3 py-1.5 rounded-lg text-center", accent)}>
-        <p className="text-[10px] font-black uppercase tracking-widest text-foreground/70">{title}</p>
+      <div className={cn("px-3 py-2.5 rounded-lg text-center", accent)}>
+        <p className="text-[10px] font-black uppercase tracking-widest text-white">{title}</p>
       </div>
       <div className="space-y-1.5">
         {items.map(item => (
@@ -217,13 +276,13 @@ function StatusPill({ status, color }: { status: string; color?: string }) {
 function getRoleLabel(role: string): string {
   if (!role) return "—";
   const r = role.toLowerCase();
-  if (r === "admin")          return "Admin";
-  if (r === "hr")             return "HR";
-  if (r === "agency")         return "Agency";
-  if (r === "panel")          return "Panel";
+  if (r === "admin") return "Admin";
+  if (r === "hr") return "HR";
+  if (r === "agency") return "Agency";
+  if (r === "panel") return "Panel";
   // These raw source values should never reach the UI, but handle gracefully
   if (r === "job_requisition") return "Job Requisition";
-  if (r === "requirement")     return "Requirement";
+  if (r === "requirement") return "Requirement";
   return role.charAt(0).toUpperCase() + role.slice(1);
 }
 
@@ -231,31 +290,31 @@ function getRoleLabel(role: string): string {
 export default function AdminDashboard() {
   const router = useRouter();
   const [candidates, setCandidates] = useState<any[]>([]);
-  const [users,      setUsers]      = useState<any[]>([]);
+  const [users, setUsers] = useState<any[]>([]);
   const [jobRequisitions, setJobRequisitions] = useState<any[]>([]);
-  const [requirements,    setRequirements]    = useState<any[]>([]);
-  const [projectEntries,  setProjectEntries]  = useState<any[]>([]);
-  const [filterRole,   setFilterRole]   = useState("all");
+  const [requirements, setRequirements] = useState<any[]>([]);
+  const [projectEntries, setProjectEntries] = useState<any[]>([]);
+  const [filterRole, setFilterRole] = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
   const [isMounted, setIsMounted] = useState(false);
   const [carouselApi, setCarouselApi] = useState<CarouselApi>();
-const [canScrollPrev, setCanScrollPrev] = useState(false);
- const [canScrollNext, setCanScrollNext] = useState(true);
+  const [canScrollPrev, setCanScrollPrev] = useState(false);
+  const [canScrollNext, setCanScrollNext] = useState(true);
 
-  
+
   const [creatorMap, setCreatorMap] = useState<Record<string, string>>({});
 
   useEffect(() => {
-      if (!carouselApi) return;
-       const update = () => {
-         setCanScrollPrev(carouselApi.canScrollPrev());
-         setCanScrollNext(carouselApi.canScrollNext());
-      };
-      update();
-      carouselApi.on("select", update);
-       return () => { carouselApi.off("select", update); };
-     }, [carouselApi]);
-  
+    if (!carouselApi) return;
+    const update = () => {
+      setCanScrollPrev(carouselApi.canScrollPrev());
+      setCanScrollNext(carouselApi.canScrollNext());
+    };
+    update();
+    carouselApi.on("select", update);
+    return () => { carouselApi.off("select", update); };
+  }, [carouselApi]);
+
 
   useEffect(() => {
     const fetchNames = async () => {
@@ -300,57 +359,57 @@ const [canScrollPrev, setCanScrollPrev] = useState(false);
     const combined = [
       ...jobRequisitions.map(r => ({
         id: r.id,
-        projectName:   r.projectName || "—",
-        roles:         (r.roles || []).join(", "),
-        location:      (r.locations || []).join(", "),
+        projectName: r.projectName || "—",
+        roles: (r.roles || []).join(", "),
+        location: (r.locations || []).join(", "),
         // ── FIX 1: Use the actual user role (admin/hr), NOT the source collection name ──
         createdByName: creatorMap[r.createdBy] || r.createdByName || "—",
         createdByRole: r.createdByRole || "admin",   // ← "admin" or "hr" — clean value
-        createdAt:     r.createdDate?.toDate?.() || r.createdAt?.toDate?.() || null,
-        status:        r.status || "Active",
+        createdAt: r.createdDate?.toDate?.() || r.createdAt?.toDate?.() || null,
+        status: r.status || "Active",
         statusColor:
-        r.status === "Inactive"
-          ? "bg-slate-100 text-slate-500"
-          : "bg-emerald-100 text-emerald-600",
-                  source:        "job_requisition",
-        createdBy:     r.createdBy,
+          r.status === "Inactive"
+            ? "bg-slate-100 text-slate-500"
+            : "bg-emerald-100 text-emerald-600",
+        source: "job_requisition",
+        createdBy: r.createdBy,
         jdFileData: r.jdFileData || null,
-jdFileName: r.jdFileName || null,
-jdFileType: r.jdFileType || null,
+        jdFileName: r.jdFileName || null,
+        jdFileType: r.jdFileType || null,
       })),
 
       ...requirements.map(r => {
         const user = users.find(u => u.id === r.createdBy);
-      
+
         return {
           id: r.id,
           projectName: r.projectName || "—",
           roles: r.jobRole || "—",
           location: r.location || "—",
           createdBy: r.createdBy,
-      
+
           createdByName:
             creatorMap[r.createdBy] ||
             user?.displayName ||
             user?.name ||
             user?.companyName ||
             "—",
-      
+
           createdByRole:
             r.createdByRole ||
             user?.role ||
             "agency",
-      
+
           createdAt: r.createdAt?.toDate?.() || null,
           status: r.status || "Active",
-      
+
           statusColor:
             r.status === "Inactive"
               ? "bg-slate-100 text-slate-500"
               : "bg-emerald-100 text-emerald-600",
-      
+
           source: "requirement",
-      
+
           // ✅ ADD THIS (MAIN FIX)
           jdFileData: r.jdFileData || null,
           jdFileName: r.jdFileName || null,
@@ -383,13 +442,17 @@ jdFileType: r.jdFileType || null,
         return {
           id: doc.id, ...r,
           resumeReviewStatus: normalizeStatus(r.resumeReviewStatus),
-          l1Status:    normalizeStatus(r.l1Status),
-          l2Status:    normalizeStatus(r.l2Status),
+          l1Status: normalizeStatus(r.l1Status),
+          l2Status: normalizeStatus(r.l2Status),
           l2ManagerStatus: normalizeStatus(r.l2ManagerStatus),
-          hrStatus:    normalizeStatus(r.hrStatus),
+          hrStatus: normalizeStatus(r.hrStatus),
           offerStatus: normalizeStatus(r.offerStatus),
+          // Used only by the Interview Stage Breakdown (same derivation as HR Dashboard)
+          screeningDisplayStatus: normalizeStatus(r.l1Status ? getScreeningDisplayStatus(r) : r.l1Status),
+          documentStatus: r.documentStatus ? normalizeStatus(r.documentStatus) : "Locked",
+          onboardingStatus: r.onboardingStatus ? normalizeStatus(r.onboardingStatus) : "Locked",
           finalStatus: r.finalStatus || "In Progress",
-          createdAt:   r.createdAt?.toDate?.() || r.lastUpdated?.toDate?.() || new Date(),
+          createdAt: r.createdAt?.toDate?.() || r.lastUpdated?.toDate?.() || new Date(),
           l1InterviewerUid: r.l1InterviewerUid || r.l1PanelUid || null,
           l2InterviewerUid: r.l2InterviewerUid || r.l2PanelUid || null,
         };
@@ -433,67 +496,67 @@ jdFileType: r.jdFileType || null,
       .filter(c => { const f = (c.finalStatus ?? "").toLowerCase(); return f !== "completed" && f !== "rejected"; })
       .map(c => c.id),
     completed: filtered.filter(c => c.finalStatus === "Completed").map(c => c.id),
-    rejected:  filtered.filter(c => c.finalStatus === "Rejected").map(c => c.id),
+    rejected: filtered.filter(c => c.finalStatus === "Rejected").map(c => c.id),
   }), [filtered]);
 
   const userCounts = useMemo(() => ({
-    hr:     users.filter(u => (u.role||"").toLowerCase()==="hr").length,
-    panel:  users.filter(u => (u.role||"").toLowerCase()==="panel").length,
-    agency: users.filter(u => (u.role||"").toLowerCase()==="agency").length,
+    hr: users.filter(u => (u.role || "").toLowerCase() === "hr").length,
+    panel: users.filter(u => (u.role || "").toLowerCase() === "panel").length,
+    agency: users.filter(u => (u.role || "").toLowerCase() === "agency").length,
   }), [users]);
 
   const hrBreakdown = useMemo(() =>
-    users.filter(u => (u.role||"").toLowerCase()==="hr")
-      .map(u => ({ id:u.id, name:u.displayName||u.name||u.email||"Unknown", count:filtered.filter(c=>c.createdBy===u.id).length }))
-      .sort((a,b) => b.count-a.count),
-  [users, candidates]);
+    users.filter(u => (u.role || "").toLowerCase() === "hr")
+      .map(u => ({ id: u.id, name: u.displayName || u.name || u.email || "Unknown", count: filtered.filter(c => c.createdBy === u.id).length }))
+      .sort((a, b) => b.count - a.count),
+    [users, candidates]);
 
   const agencyBreakdown = useMemo(() =>
-    users.filter(u => (u.role||"").toLowerCase()==="agency")
-      .map(u => ({ id:u.id, name:u.displayName||u.name||u.email||"Unknown", count:filtered.filter(c=>c.createdBy===u.id).length }))
-      .sort((a,b) => b.count-a.count),
-  [users, candidates]);
+    users.filter(u => (u.role || "").toLowerCase() === "agency")
+      .map(u => ({ id: u.id, name: u.displayName || u.name || u.email || "Unknown", count: filtered.filter(c => c.createdBy === u.id).length }))
+      .sort((a, b) => b.count - a.count),
+    [users, candidates]);
 
   const panelBreakdown = useMemo(() =>
-    users.filter(u => (u.role||"").toLowerCase()==="panel")
-      .map(u => ({ id:u.id, name:u.displayName||u.name||u.email||"Unknown", count:filtered.filter(c=>c.l1InterviewerUid===u.id||c.l2InterviewerUid===u.id).length }))
-      .sort((a,b) => b.count-a.count),
-  [users, candidates]);
+    users.filter(u => (u.role || "").toLowerCase() === "panel")
+      .map(u => ({ id: u.id, name: u.displayName || u.name || u.email || "Unknown", count: filtered.filter(c => c.l1InterviewerUid === u.id || c.l2InterviewerUid === u.id).length }))
+      .sort((a, b) => b.count - a.count),
+    [users, candidates]);
 
   const stats = useMemo(() => ({
     total: filtered.length,
-    inProgress: filtered.filter(c => { const f=(c.finalStatus??"").toLowerCase(); return f!=="completed"&&f!=="rejected"; }).length,
-    completed: filtered.filter(c => c.finalStatus==="Completed").length,
-    rejected:  filtered.filter(c => c.finalStatus==="Rejected").length,
-    resumeAccepted: filtered.filter(c => c.resumeReviewStatus==="Accepted").length,
-    resumeRejected: filtered.filter(c => c.resumeReviewStatus==="Rejected").length,
-    resumePending:  filtered.filter(c => c.resumeReviewStatus==="Pending").length,
-    l1Selected:  filtered.filter(c => c.l1Status==="Selected").length,
-    l1Scheduled: filtered.filter(c => c.l1Status==="Scheduled").length,
-    l1Rejected:  filtered.filter(c => c.l1Status==="Rejected").length,
-    l1Pending:   filtered.filter(c => c.l1Status==="Pending").length,
-    l2Selected:  filtered.filter(c => c.l2Status==="Selected").length,
-    l2Scheduled: filtered.filter(c => c.l2Status==="Scheduled").length,
-    l2Rejected:  filtered.filter(c => c.l2Status==="Rejected").length,
-    l2Pending:   filtered.filter(c => c.l2Status==="Pending").length,
-    hrSelected:  filtered.filter(c => c.hrStatus==="Selected").length,
-    hrScheduled: filtered.filter(c => c.hrStatus==="Scheduled").length,
-    hrRejected:  filtered.filter(c => c.hrStatus==="Rejected").length,
-    hrPending:   filtered.filter(c => c.hrStatus==="Pending").length,
-    offerPending:  filtered.filter(c => c.offerStatus==="Pending").length,
-    offerReleased: filtered.filter(c => c.offerStatus==="Released").length,
-    offerAccepted: filtered.filter(c => c.offerStatus==="Accepted").length,
-    offerRejected: filtered.filter(c => c.offerStatus==="Rejected").length,
+    inProgress: filtered.filter(c => { const f = (c.finalStatus ?? "").toLowerCase(); return f !== "completed" && f !== "rejected"; }).length,
+    completed: filtered.filter(c => c.finalStatus === "Completed").length,
+    rejected: filtered.filter(c => c.finalStatus === "Rejected").length,
+    resumeAccepted: filtered.filter(c => c.resumeReviewStatus === "Accepted").length,
+    resumeRejected: filtered.filter(c => c.resumeReviewStatus === "Rejected").length,
+    resumePending: filtered.filter(c => c.resumeReviewStatus === "Pending").length,
+    l1Selected: filtered.filter(c => c.l1Status === "Selected").length,
+    l1Scheduled: filtered.filter(c => c.l1Status === "Scheduled").length,
+    l1Rejected: filtered.filter(c => c.l1Status === "Rejected").length,
+    l1Pending: filtered.filter(c => c.l1Status === "Pending").length,
+    l2Selected: filtered.filter(c => c.l2Status === "Selected").length,
+    l2Scheduled: filtered.filter(c => c.l2Status === "Scheduled").length,
+    l2Rejected: filtered.filter(c => c.l2Status === "Rejected").length,
+    l2Pending: filtered.filter(c => c.l2Status === "Pending").length,
+    hrSelected: filtered.filter(c => c.hrStatus === "Selected").length,
+    hrScheduled: filtered.filter(c => c.hrStatus === "Scheduled").length,
+    hrRejected: filtered.filter(c => c.hrStatus === "Rejected").length,
+    hrPending: filtered.filter(c => c.hrStatus === "Pending").length,
+    offerPending: filtered.filter(c => c.offerStatus === "Pending").length,
+    offerReleased: filtered.filter(c => c.offerStatus === "Released").length,
+    offerAccepted: filtered.filter(c => c.offerStatus === "Accepted").length,
+    offerRejected: filtered.filter(c => c.offerStatus === "Rejected").length,
     // NOTE: these raw field-based counts (including the aiScreening* below)
     // are kept EXACTLY as before and are still used by Pipeline Progress /
     // the Panel Users card elsewhere on this page. They are intentionally
     // NOT touched by this fix — only the Interview Stage Breakdown section
     // below has been switched to `stageBreakdown` (see next block).
-    aiScreeningScheduled:   filtered.filter(c => c.l1Status==="Scheduled").length,
-    aiScreeningRejected:    filtered.filter(c => c.l1Status==="Rejected").length,
-    aiScreeningOnHold:      filtered.filter(c => c.l1Status==="On Hold").length,
-    aiScreeningExpired:     filtered.filter(c => c.l1Status==="Expired").length,
-    aiScreeningRescheduled: filtered.filter(c => c.l1Status==="Rescheduled").length,
+    aiScreeningScheduled: filtered.filter(c => c.l1Status === "Scheduled").length,
+    aiScreeningRejected: filtered.filter(c => c.l1Status === "Rejected").length,
+    aiScreeningOnHold: filtered.filter(c => c.l1Status === "On Hold").length,
+    aiScreeningExpired: filtered.filter(c => c.l1Status === "Expired").length,
+    aiScreeningRescheduled: filtered.filter(c => c.l1Status === "Rescheduled").length,
   }), [filtered]);
 
   // ─── INTERVIEW STAGE BREAKDOWN — matches HR Dashboard exactly ────────────
@@ -513,112 +576,67 @@ jdFileType: r.jdFileType || null,
   // destination always represent identical, role-filtered candidate sets.
   const { stageBreakdown, stageBreakdownIds } = useMemo(() => {
     const progress = filtered.map(c => ({ id: c.id, ...getCandidateProgress(c) }));
-    const bucket = (key: StageKey, status: string) =>
-      progress.filter(p => p.currentKey === key && p.currentStatus === status);
-    const count = (key: StageKey, status: string) => bucket(key, status).length;
-    const ids   = (key: StageKey, status: string) => bucket(key, status).map(p => p.id);
+    const counts: Record<string, number> = {};
+    const ids: Record<string, string[]> = {};
+    for (const [name, [key, status]] of Object.entries(BREAKDOWN_BUCKETS)) {
+      ids[name] = progress.filter(p => p.currentKey === key && p.currentStatus === status).map(p => p.id);
+      counts[name] = ids[name].length;
+    }
+    return { stageBreakdown: counts, stageBreakdownIds: ids };
+  }, [filtered]);
 
-    return {
-      stageBreakdown: {
-        resumeRejected: count("resume", "Rejected"),
-        resumeOnHold:   count("resume", "On Hold"),
-        resumePending:  count("resume", "Pending"),
-
-        screeningScheduled:   count("screening", "Scheduled"),
-        screeningRejected:    count("screening", "Rejected"),
-        screeningOnHold:      count("screening", "On Hold"),
-        screeningExpired:     count("screening", "Expired"),
-        screeningRescheduled: count("screening", "Rescheduled"),
-
-        l1Scheduled: count("l1", "Scheduled"),
-        l1Rejected:  count("l1", "Rejected"),
-        l1OnHold:    count("l1", "On Hold"),
-        l1Pending:   count("l1", "Pending"),
-
-        l2Scheduled: count("l2", "Scheduled"),
-        l2Rejected:  count("l2", "Rejected"),
-        l2OnHold:    count("l2", "On Hold"),
-        l2Pending:   count("l2", "Pending"),
-
-        hrScheduled: count("hr", "Scheduled"),
-        hrRejected:  count("hr", "Rejected"),
-        hrOnHold:    count("hr", "On Hold"),
-        hrPending:   count("hr", "Pending"),
-
-        offerReleased: count("offer", "Released"),
-        offerAccepted: count("offer", "Accepted"),
-        offerRejected: count("offer", "Rejected"),
-        offerOnHold:   count("offer", "On Hold"),
-        offerPending:  count("offer", "Pending"),
-      },
-      stageBreakdownIds: {
-        resumeRejected: ids("resume", "Rejected"),
-        resumeOnHold:   ids("resume", "On Hold"),
-        resumePending:  ids("resume", "Pending"),
-
-        screeningScheduled:   ids("screening", "Scheduled"),
-        screeningRejected:    ids("screening", "Rejected"),
-        screeningOnHold:      ids("screening", "On Hold"),
-        screeningExpired:     ids("screening", "Expired"),
-        screeningRescheduled: ids("screening", "Rescheduled"),
-
-        l1Scheduled: ids("l1", "Scheduled"),
-        l1Rejected:  ids("l1", "Rejected"),
-        l1OnHold:    ids("l1", "On Hold"),
-        l1Pending:   ids("l1", "Pending"),
-
-        l2Scheduled: ids("l2", "Scheduled"),
-        l2Rejected:  ids("l2", "Rejected"),
-        l2OnHold:    ids("l2", "On Hold"),
-        l2Pending:   ids("l2", "Pending"),
-
-        hrScheduled: ids("hr", "Scheduled"),
-        hrRejected:  ids("hr", "Rejected"),
-        hrOnHold:    ids("hr", "On Hold"),
-        hrPending:   ids("hr", "Pending"),
-
-        offerReleased: ids("offer", "Released"),
-        offerAccepted: ids("offer", "Accepted"),
-        offerRejected: ids("offer", "Rejected"),
-        offerOnHold:   ids("offer", "On Hold"),
-        offerPending:  ids("offer", "Pending"),
-      },
-    };
+  // ─── ROUND-WISE REJECTION RATE (same filtered set as everything above) ─────
+  const rejectionRates = useMemo(() => {
+    const progress = filtered.map(c => ({ id: c.id, ...getCandidateProgress(c) }));
+    const rounds = REJECTION_ROUNDS.map(r => {
+      const idx = STAGE_ORDER.indexOf(r.key);
+      const reached = progress.filter(p => p.currentIdx >= idx).length;
+      const rejectedIds = progress
+        .filter(p => p.currentKey === r.key && p.currentStatus === r.rejectStatus)
+        .map(p => p.id);
+      const rate = reached > 0 ? Math.round((rejectedIds.length / reached) * 1000) / 10 : 0;
+      return { ...r, reached, rejected: rejectedIds.length, rejectedIds, rate };
+    });
+    const totalRejected = rounds.reduce((s, r) => s + r.rejected, 0);
+    const overallRate = filtered.length > 0 ? Math.round((totalRejected / filtered.length) * 1000) / 10 : 0;
+    const highest = rounds.filter(r => r.rejected > 0).sort((a, b) => b.rate - a.rate)[0] || null;
+    const mostRejections = rounds.filter(r => r.rejected > 0).sort((a, b) => b.rejected - a.rejected)[0] || null;
+    return { rounds, totalRejected, overallRate, highest, mostRejections };
   }, [filtered]);
 
   const pipelineData = useMemo(() => [
-    { name:"L1 Selected", value:stats.l1Selected, fill:"#6366F1", stage:"l1",    status:"Selected" },
-    { name:"L2 Selected", value:stats.l2Selected, fill:"#3B82F6", stage:"l2",    status:"Selected" },
-    { name:"HR Selected", value:stats.hrSelected, fill:"#F59E0B", stage:"hr",    status:"Selected" },
-    { name:"Completed",   value:stats.completed,  fill:"#10B981", stage:"final", status:"Completed" },
+    { name: "L1 Selected", value: stats.l1Selected, fill: "#6366F1", stage: "l1", status: "Selected" },
+    { name: "L2 Selected", value: stats.l2Selected, fill: "#3B82F6", stage: "l2", status: "Selected" },
+    { name: "HR Selected", value: stats.hrSelected, fill: "#F59E0B", stage: "hr", status: "Selected" },
+    { name: "Completed", value: stats.completed, fill: "#10B981", stage: "final", status: "Completed" },
   ].filter(d => d.value > 0), [stats]);
-  const pipelineTotal = pipelineData.reduce((s,d) => s+d.value, 0);
+  const pipelineTotal = pipelineData.reduce((s, d) => s + d.value, 0);
 
   const trendData = useMemo(() => {
     const last6: MonthlyData[] = [];
     for (let i = 5; i >= 0; i--) {
-      const d = new Date(); d.setMonth(d.getMonth()-i);
-      last6.push({ month:d.toLocaleString("default",{month:"short"}), monthNum:d.getMonth(), year:d.getFullYear(), evaluations:0, hires:0 });
+      const d = new Date(); d.setMonth(d.getMonth() - i);
+      last6.push({ month: d.toLocaleString("default", { month: "short" }), monthNum: d.getMonth(), year: d.getFullYear(), evaluations: 0, hires: 0 });
     }
     filtered.forEach(c => {
       const cDate = c.createdAt instanceof Date ? c.createdAt : new Date();
-      const idx = last6.findIndex(m => m.monthNum===cDate.getMonth() && m.year===cDate.getFullYear());
-      if (idx !== -1) { last6[idx].evaluations++; if (c.finalStatus==="Completed") last6[idx].hires++; }
+      const idx = last6.findIndex(m => m.monthNum === cDate.getMonth() && m.year === cDate.getFullYear());
+      if (idx !== -1) { last6[idx].evaluations++; if (c.finalStatus === "Completed") last6[idx].hires++; }
     });
     return last6;
   }, [filtered]);
 
   const upcoming = useMemo(() => {
     const list: any[] = [];
-  
+
     const now = new Date();
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-  
+
     const maxDate = new Date(today);
     maxDate.setDate(today.getDate() + 6);
     maxDate.setHours(23, 59, 59, 999); // ← FIX: include full day 6
-  
+
     filtered.forEach(c => {
       [
         // FIX 4: Round-name mapping corrected to match the actual scheduled
@@ -629,21 +647,21 @@ jdFileType: r.jdFileType || null,
         // Previously this list read from l1*/l2* directly, which displayed the
         // real L1 Technical Round (l2* data) mislabeled as "L2 Interview" and
         // vice versa.
-        { key: "l1", label: "L1 Interview", df: "l2ScheduledDate",        sf: "l2TimeSlot",        st: "l2Status" },
+        { key: "l1", label: "L1 Interview", df: "l2ScheduledDate", sf: "l2TimeSlot", st: "l2Status" },
         { key: "l2", label: "L2 Interview", df: "l2ManagerScheduledDate", sf: "l2ManagerTimeSlot", st: "l2ManagerStatus" },
-        { key: "hr", label: "HR Round",     df: "hrScheduledDate",        sf: "hrTimeSlot",        st: "hrStatus" },
+        { key: "hr", label: "HR Round", df: "hrScheduledDate", sf: "hrTimeSlot", st: "hrStatus" },
       ].forEach(({ key, label, df, sf, st }) => {
-  
+
         const dateStr = c[df];
         if (!dateStr) return;                        // no date → skip
         if (c[st] !== "Scheduled") return;           // only Scheduled → keep this check
-  
+
         const eventDate = new Date(dateStr + "T00:00:00");
         if (isNaN(eventDate.getTime())) return;      // invalid date → skip
-  
+
         // Must be today or within next 6 days (inclusive)
         if (eventDate < today || eventDate > maxDate) return;
-  
+
         // For TODAY — skip only if the time slot has already ended
         const todayStr = today.toISOString().split("T")[0];
         if (dateStr === todayStr && c[sf]) {
@@ -653,24 +671,24 @@ jdFileType: r.jdFileType || null,
             if (!isNaN(eventEnd.getTime()) && eventEnd < now) return;
           }
         }
-  
+
         list.push({
-          id:            `${c.id}-${key}`,
+          id: `${c.id}-${key}`,
           candidateName: c.candidateName || "Unknown",
-          jobRole:       c.candidateDesignation || "—",
-          roundLabel:    label,
-          date:          dateStr,
-          timeSlot:      c[sf] || "",
-          isToday:       dateStr === today.toISOString().split("T")[0],
-          candidateId:   c.id,
+          jobRole: c.candidateDesignation || "—",
+          roundLabel: label,
+          date: dateStr,
+          timeSlot: c[sf] || "",
+          isToday: dateStr === today.toISOString().split("T")[0],
+          candidateId: c.id,
         });
       });
     });
-  
+
     return list.sort((a, b) => a.date.localeCompare(b.date));
   }, [filtered]);
   // FIX 1: Stage dropdown removed, so "has filters" only tracks role + status now.
-  const hasFilters = filterRole!=="all" || filterStatus!=="all";
+  const hasFilters = filterRole !== "all" || filterStatus !== "all";
 
   if (!isMounted) return (
     <div className="h-screen flex items-center justify-center">
@@ -679,15 +697,15 @@ jdFileType: r.jdFileType || null,
   );
 
   return (
-<div className="space-y-6 pb-10 w-full overflow-x-auto min-w-[800px]">
-          {/* Live indicator */}
+    <div className="space-y-6 pb-10 w-full overflow-x-auto min-w-[800px]">
+      {/* Live indicator */}
       <div className="flex items-center justify-end">
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground bg-muted px-3 py-1.5 rounded-full">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse block" />
           Live data
         </div>
       </div>
-    
+
 
       {/* FILTERS */}
       <div className="bg-card border rounded-xl p-4 shadow-sm">
@@ -696,7 +714,7 @@ jdFileType: r.jdFileType || null,
             <div className="space-y-1.5">
               <label className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Uploaded / Handled by</label>
               {/* FIX 2: "Panel (handled L1 / L2)" option removed — HR and Agency remain */}
-              <Select onValueChange={v=>{setFilterRole(v);}} value={filterRole}>
+              <Select onValueChange={v => { setFilterRole(v); }} value={filterRole}>
                 <SelectTrigger className="h-10 text-sm rounded-lg"><SelectValue placeholder="All Roles" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Roles</SelectItem>
@@ -720,7 +738,7 @@ jdFileType: r.jdFileType || null,
             </div>
           </div>
           {hasFilters && (
-            <Button variant="ghost" size="sm" onClick={()=>{setFilterRole("all");setFilterStatus("all");}} className="h-10 gap-1.5 text-xs rounded-lg border shrink-0">
+            <Button variant="ghost" size="sm" onClick={() => { setFilterRole("all"); setFilterStatus("all"); }} className="h-10 gap-1.5 text-xs rounded-lg border shrink-0">
               <XCircle className="h-3.5 w-3.5" /> Clear filters
             </Button>
           )}
@@ -728,8 +746,8 @@ jdFileType: r.jdFileType || null,
         {hasFilters && (
           <p className="text-[11px] text-muted-foreground mt-2 pt-2 border-t">
             Showing <span className="font-semibold text-foreground">{filtered.length}</span> of <span className="font-semibold text-foreground">{candidates.length}</span> total candidates
-            {filterRole!=="all" && <span> · Role: <span className="font-semibold capitalize">{filterRole}</span></span>}
-            {filterStatus!=="all" && <span> · Status: <span className="font-semibold">{filterStatus}</span></span>}
+            {filterRole !== "all" && <span> · Role: <span className="font-semibold capitalize">{filterRole}</span></span>}
+            {filterStatus !== "all" && <span> · Status: <span className="font-semibold">{filterStatus}</span></span>}
           </p>
         )}
       </div>
@@ -750,10 +768,10 @@ jdFileType: r.jdFileType || null,
               Candidates could show candidates from the other role. Using
               buildIdsUrl guarantees the destination list always matches the
               card's count exactly, for any combination of active filters. */}
-          <StatCard title="Total Candidates" value={stats.total}      icon={Users}        accent="bg-slate-500"   href={buildIdsUrl(ROUTES.candidateHistory, filteredIds)} />
-          <StatCard title="Active Pipeline"   value={stats.inProgress} icon={Activity}     accent="bg-blue-500"   href={buildIdsUrl(ROUTES.candidateHistory, categoryIds.inProgress)} />
-          <StatCard title="Hired"             value={stats.completed}  icon={CheckCircle2} accent="bg-emerald-500" href={buildIdsUrl(ROUTES.candidateHistory, categoryIds.completed)} />
-          <StatCard title="Rejected"          value={stats.rejected}   icon={TrendingDown} accent="bg-rose-500"    href={buildIdsUrl(ROUTES.candidateHistory, categoryIds.rejected)} />
+          <StatCard title="Total Candidates" value={stats.total} icon={Users} accent="bg-slate-500" href={buildIdsUrl(ROUTES.candidateHistory, filteredIds)} />
+          <StatCard title="Active Pipeline" value={stats.inProgress} icon={Activity} accent="bg-blue-500" href={buildIdsUrl(ROUTES.candidateHistory, categoryIds.inProgress)} />
+          <StatCard title="Hired" value={stats.completed} icon={CheckCircle2} accent="bg-emerald-500" href={buildIdsUrl(ROUTES.candidateHistory, categoryIds.completed)} />
+          <StatCard title="Rejected" value={stats.rejected} icon={TrendingDown} accent="bg-rose-500" href={buildIdsUrl(ROUTES.candidateHistory, categoryIds.rejected)} />
         </div>
       </div>
 
@@ -854,13 +872,13 @@ jdFileType: r.jdFileType || null,
           </CardHeader>
           <CardContent className="px-5 pb-5">
             <ChartContainer config={trendConfig} className="h-[270px] w-full">
-              <BarChart data={trendData} margin={{top:5,right:10,left:-10,bottom:0}}>
+              <BarChart data={trendData} margin={{ top: 5, right: 10, left: -10, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="hsl(var(--border))" />
-                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{fontSize:11}} dy={8} />
-                <YAxis axisLine={false} tickLine={false} tick={{fontSize:11}} allowDecimals={false} />
+                <XAxis dataKey="month" axisLine={false} tickLine={false} tick={{ fontSize: 11 }} dy={8} />
+                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 11 }} allowDecimals={false} />
                 <ChartTooltip content={<ChartTooltipContent />} />
-                <Bar dataKey="evaluations" name="Evaluated" fill="var(--color-evaluations)" radius={[3,3,0,0]} barSize={15} />
-                <Bar dataKey="hires"       name="Hires"     fill="var(--color-hires)"       radius={[3,3,0,0]} barSize={15} />
+                <Bar dataKey="evaluations" name="Evaluated" fill="var(--color-evaluations)" radius={[3, 3, 0, 0]} barSize={15} />
+                <Bar dataKey="hires" name="Hires" fill="var(--color-hires)" radius={[3, 3, 0, 0]} barSize={15} />
               </BarChart>
             </ChartContainer>
           </CardContent>
@@ -880,23 +898,23 @@ jdFileType: r.jdFileType || null,
                   <div className="h-8 w-8 rounded-lg bg-blue-100 dark:bg-blue-900 flex items-center justify-center"><UserCog className="h-4 w-4 text-blue-600" /></div>
                   <div><p className="text-sm font-bold text-blue-700 dark:text-blue-400">HR Users</p><p className="text-[10px] text-blue-500">Upload candidates</p></div>
                 </div>
-                <button onClick={()=>router.push(buildRole(ROUTES.userManagement,"hr"))} className="flex items-center gap-1 hover:opacity-80 transition-opacity">
+                <button onClick={() => router.push(buildRole(ROUTES.userManagement, "hr"))} className="flex items-center gap-1 hover:opacity-80 transition-opacity">
                   <span className="text-2xl font-black text-blue-700 dark:text-blue-400">{userCounts.hr}</span>
                   <ArrowUpRight className="h-4 w-4 text-blue-500" />
                 </button>
               </div>
               {hrBreakdown.length > 0 ? (
                 <div className="space-y-1 pt-2 border-t border-blue-200 dark:border-blue-800">
-                  {hrBreakdown.slice(0,3).map(hr => (
-                    <button key={hr.id} onClick={()=>router.push(buildUploader(ROUTES.candidateHistory,hr.id))}
+                  {hrBreakdown.slice(0, 3).map(hr => (
+                    <button key={hr.id} onClick={() => router.push(buildUploader(ROUTES.candidateHistory, hr.id))}
                       className="w-full flex items-center justify-between text-[11px] py-1 px-1 rounded hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors">
                       <span className="truncate text-muted-foreground max-w-[150px] text-left">{hr.name}</span>
                       <span className="font-bold text-blue-600 shrink-0 ml-2">{hr.count} candidates</span>
                     </button>
                   ))}
                   {hrBreakdown.length > 3 && (
-                    <button onClick={()=>router.push(buildRole(ROUTES.userManagement,"hr"))} className="w-full text-center text-[10px] text-blue-500 hover:text-blue-700 pt-1 font-semibold">
-                      +{hrBreakdown.length-3} more — View all HR users
+                    <button onClick={() => router.push(buildRole(ROUTES.userManagement, "hr"))} className="w-full text-center text-[10px] text-blue-500 hover:text-blue-700 pt-1 font-semibold">
+                      +{hrBreakdown.length - 3} more — View all HR users
                     </button>
                   )}
                 </div>
@@ -912,23 +930,23 @@ jdFileType: r.jdFileType || null,
                   <div className="h-8 w-8 rounded-lg bg-violet-100 dark:bg-violet-900 flex items-center justify-center"><ShieldCheck className="h-4 w-4 text-violet-600" /></div>
                   <div><p className="text-sm font-bold text-violet-700 dark:text-violet-400">Panel Users</p><p className="text-[10px] text-violet-500">Handle L1 & L2</p></div>
                 </div>
-                <button onClick={()=>router.push(buildRole(ROUTES.userManagement,"panel"))} className="flex items-center gap-1 hover:opacity-80 transition-opacity">
+                <button onClick={() => router.push(buildRole(ROUTES.userManagement, "panel"))} className="flex items-center gap-1 hover:opacity-80 transition-opacity">
                   <span className="text-2xl font-black text-violet-700 dark:text-violet-400">{userCounts.panel}</span>
                   <ArrowUpRight className="h-4 w-4 text-violet-500" />
                 </button>
               </div>
               {panelBreakdown.length > 0 ? (
                 <div className="space-y-1 pt-2 border-t border-violet-200 dark:border-violet-800">
-                  {panelBreakdown.slice(0,3).map(panel => (
-                    <button key={panel.id} onClick={()=>router.push(`${ROUTES.candidateHistory}?panelUid=${encodeURIComponent(panel.id)}`)}
+                  {panelBreakdown.slice(0, 3).map(panel => (
+                    <button key={panel.id} onClick={() => router.push(`${ROUTES.candidateHistory}?panelUid=${encodeURIComponent(panel.id)}`)}
                       className="w-full flex items-center justify-between text-[11px] py-1 px-1 rounded hover:bg-violet-100 dark:hover:bg-violet-900/40 transition-colors">
                       <span className="truncate text-muted-foreground max-w-[150px] text-left">{panel.name}</span>
                       <span className="font-bold text-violet-600 shrink-0 ml-2">{panel.count} candidates</span>
                     </button>
                   ))}
                   {panelBreakdown.length > 3 && (
-                    <button onClick={()=>router.push(buildRole(ROUTES.userManagement,"panel"))} className="w-full text-center text-[10px] text-violet-500 hover:text-violet-700 pt-1 font-semibold">
-                      +{panelBreakdown.length-3} more — View all panel users
+                    <button onClick={() => router.push(buildRole(ROUTES.userManagement, "panel"))} className="w-full text-center text-[10px] text-violet-500 hover:text-violet-700 pt-1 font-semibold">
+                      +{panelBreakdown.length - 3} more — View all panel users
                     </button>
                   )}
                 </div>
@@ -949,23 +967,23 @@ jdFileType: r.jdFileType || null,
                   <div className="h-8 w-8 rounded-lg bg-amber-100 dark:bg-amber-900 flex items-center justify-center"><Building2 className="h-4 w-4 text-amber-600" /></div>
                   <div><p className="text-sm font-bold text-amber-700 dark:text-amber-400">Agency Users</p><p className="text-[10px] text-amber-500">Submit candidates</p></div>
                 </div>
-                <button onClick={()=>router.push(buildRole(ROUTES.userManagement,"agency"))} className="flex items-center gap-1 hover:opacity-80 transition-opacity">
+                <button onClick={() => router.push(buildRole(ROUTES.userManagement, "agency"))} className="flex items-center gap-1 hover:opacity-80 transition-opacity">
                   <span className="text-2xl font-black text-amber-700 dark:text-amber-400">{userCounts.agency}</span>
                   <ArrowUpRight className="h-4 w-4 text-amber-500" />
                 </button>
               </div>
               {agencyBreakdown.length > 0 ? (
                 <div className="space-y-1 pt-2 border-t border-amber-200 dark:border-amber-800">
-                  {agencyBreakdown.slice(0,3).map(agency => (
-                    <button key={agency.id} onClick={()=>router.push(buildUploader(ROUTES.candidateHistory,agency.id))}
+                  {agencyBreakdown.slice(0, 3).map(agency => (
+                    <button key={agency.id} onClick={() => router.push(buildUploader(ROUTES.candidateHistory, agency.id))}
                       className="w-full flex items-center justify-between text-[11px] py-1 px-1 rounded hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors">
                       <span className="truncate text-muted-foreground max-w-[150px] text-left">{agency.name}</span>
                       <span className="font-bold text-amber-600 shrink-0 ml-2">{agency.count} candidates</span>
                     </button>
                   ))}
                   {agencyBreakdown.length > 3 && (
-                    <button onClick={()=>router.push(buildRole(ROUTES.userManagement,"agency"))} className="w-full text-center text-[10px] text-amber-500 hover:text-amber-700 pt-1 font-semibold">
-                      +{agencyBreakdown.length-3} more — View all agency users
+                    <button onClick={() => router.push(buildRole(ROUTES.userManagement, "agency"))} className="w-full text-center text-[10px] text-amber-500 hover:text-amber-700 pt-1 font-semibold">
+                      +{agencyBreakdown.length - 3} more — View all agency users
                     </button>
                   )}
                 </div>
@@ -981,10 +999,10 @@ jdFileType: r.jdFileType || null,
         <SectionLabel>Interview Stage Breakdown</SectionLabel>
         <Card className="shadow-sm border">
           <CardContent className="p-5">
-            {/* ── FIX 2: Horizontal scrollbar — wraps the 6-column grid so it
+            {/* ── FIX 2: Horizontal scrollbar — wraps the 8-column grid so it
                 doesn't squash on small screens. Scroll appears automatically   ── */}
             <div className="overflow-x-auto">
-              <div className="grid grid-cols-6 gap-4 min-w-[840px]">
+              <div className="grid grid-cols-8 gap-3 min-w-[1200px]">
                 {/* All six columns below now read counts from `stageBreakdown`
                     and link using `stageBreakdownIds` — the exact candidate ids
                     behind each count, derived from the SAME `filtered` array
@@ -998,42 +1016,59 @@ jdFileType: r.jdFileType || null,
                     Interview Stage Breakdown 1:1 (e.g. Resume Review no
                     longer shows "Accepted" — an accepted resume candidate's
                     current stage has already moved to Screening). */}
-                <StageCol title="Resume Review" accent="bg-slate-100 dark:bg-slate-800" items={[
-                  {label:"Rejected",count:stageBreakdown.resumeRejected,dot:"bg-rose-500", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.resumeRejected)},
-                  {label:"On Hold", count:stageBreakdown.resumeOnHold, dot:"bg-amber-400", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.resumeOnHold)},
-                  {label:"Pending", count:stageBreakdown.resumePending,dot:"bg-slate-400", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.resumePending)},
+                <StageCol title="AI Resume Review" accent="bg-blue-500" items={[
+                  { label: "Rejected", count: stageBreakdown.resumeRejected, dot: "bg-rose-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.resumeRejected) },
+                  { label: "On Hold", count: stageBreakdown.resumeOnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.resumeOnHold) },
+                  { label: "Pending", count: stageBreakdown.resumePending, dot: "bg-slate-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.resumePending) },
                 ]} />
-                <StageCol title="AI Screening Round" accent="bg-purple-50 dark:bg-purple-950/30" items={[
-                  {label:"Scheduled",   count:stageBreakdown.screeningScheduled,   dot:"bg-blue-400",   href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningScheduled)},
-                  {label:"Rejected",    count:stageBreakdown.screeningRejected,    dot:"bg-rose-500",    href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningRejected)},
-                  {label:"On Hold",     count:stageBreakdown.screeningOnHold,      dot:"bg-amber-400",   href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningOnHold)},
-                  {label:"Expired",     count:stageBreakdown.screeningExpired,     dot:"bg-red-600",     href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningExpired)},
-                  {label:"Rescheduled", count:stageBreakdown.screeningRescheduled, dot:"bg-indigo-400",  href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningRescheduled)},
+                <StageCol title="AI Screening" accent="bg-emerald-500" items={[
+                  { label: "Scheduled", count: stageBreakdown.screeningScheduled, dot: "bg-cyan-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningScheduled) },
+                  { label: "In Progress", count: stageBreakdown.screeningInProgress, dot: "bg-blue-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningInProgress) },
+                  { label: "Interview Submitted", count: stageBreakdown.screeningSubmitted, dot: "bg-purple-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningSubmitted) },
+                  { label: "Needs Manual Review", count: stageBreakdown.screeningNeedsReview, dot: "bg-orange-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningNeedsReview) },
+                  { label: "Rescheduled", count: stageBreakdown.screeningRescheduled, dot: "bg-orange-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningRescheduled) },
+                  { label: "Expired", count: stageBreakdown.screeningExpired, dot: "bg-stone-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningExpired) },
+                  { label: "On Hold", count: stageBreakdown.screeningOnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningOnHold) },
+                  { label: "Rejected", count: stageBreakdown.screeningRejected, dot: "bg-rose-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.screeningRejected) },
                 ]} />
-                <StageCol title="L1 Interview" accent="bg-indigo-50 dark:bg-indigo-950/30" items={[
-                  {label:"Scheduled",count:stageBreakdown.l1Scheduled,dot:"bg-blue-400", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1Scheduled)},
-                  {label:"Rejected", count:stageBreakdown.l1Rejected, dot:"bg-rose-400", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1Rejected)},
-                  {label:"On Hold",  count:stageBreakdown.l1OnHold,   dot:"bg-amber-400",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1OnHold)},
-                  {label:"Pending",  count:stageBreakdown.l1Pending,  dot:"bg-slate-300",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1Pending)},
+                <StageCol title="L1 Interview" accent="bg-violet-500" items={[
+                  { label: "Scheduled", count: stageBreakdown.l1Scheduled, dot: "bg-blue-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1Scheduled) },
+                  { label: "Rejected", count: stageBreakdown.l1Rejected, dot: "bg-rose-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1Rejected) },
+                  { label: "On Hold", count: stageBreakdown.l1OnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1OnHold) },
+                  { label: "Pending", count: stageBreakdown.l1Pending, dot: "bg-slate-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l1Pending) },
                 ]} />
-                <StageCol title="L2 Interview" accent="bg-blue-50 dark:bg-blue-950/30" items={[
-                  {label:"Scheduled",count:stageBreakdown.l2Scheduled,dot:"bg-blue-400", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2Scheduled)},
-                  {label:"Rejected", count:stageBreakdown.l2Rejected, dot:"bg-rose-600", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2Rejected)},
-                  {label:"On Hold",  count:stageBreakdown.l2OnHold,   dot:"bg-amber-400",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2OnHold)},
-                  {label:"Pending",  count:stageBreakdown.l2Pending,  dot:"bg-slate-300",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2Pending)},
+                <StageCol title="L2 Interview" accent="bg-orange-500" items={[
+                  { label: "Scheduled", count: stageBreakdown.l2Scheduled, dot: "bg-sky-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2Scheduled) },
+                  { label: "Rejected", count: stageBreakdown.l2Rejected, dot: "bg-rose-600", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2Rejected) },
+                  { label: "On Hold", count: stageBreakdown.l2OnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2OnHold) },
+                  { label: "Pending", count: stageBreakdown.l2Pending, dot: "bg-slate-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.l2Pending) },
                 ]} />
-                <StageCol title="HR Round" accent="bg-amber-50 dark:bg-amber-950/30" items={[
-                  {label:"Scheduled",count:stageBreakdown.hrScheduled,dot:"bg-amber-300",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrScheduled)},
-                  {label:"Rejected", count:stageBreakdown.hrRejected, dot:"bg-rose-700", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrRejected)},
-                  {label:"On Hold",  count:stageBreakdown.hrOnHold,   dot:"bg-amber-400",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrOnHold)},
-                  {label:"Pending",  count:stageBreakdown.hrPending,  dot:"bg-slate-300",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrPending)},
+                <StageCol title="HR Round" accent="bg-pink-500" items={[
+                  { label: "Scheduled", count: stageBreakdown.hrScheduled, dot: "bg-amber-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrScheduled) },
+                  { label: "Rejected", count: stageBreakdown.hrRejected, dot: "bg-rose-700", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrRejected) },
+                  { label: "On Hold", count: stageBreakdown.hrOnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrOnHold) },
+                  { label: "Pending", count: stageBreakdown.hrPending, dot: "bg-slate-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.hrPending) },
                 ]} />
-                <StageCol title="Offer Stage" accent="bg-emerald-50 dark:bg-emerald-950/30" items={[
-                  {label:"Released",count:stageBreakdown.offerReleased,dot:"bg-purple-500", href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerReleased)},
-                  {label:"Accepted",count:stageBreakdown.offerAccepted,dot:"bg-emerald-500",href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerAccepted)},
-                  {label:"Rejected",count:stageBreakdown.offerRejected,dot:"bg-rose-500",   href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerRejected)},
-                  {label:"On Hold", count:stageBreakdown.offerOnHold,  dot:"bg-amber-400",  href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerOnHold)},
-                  {label:"Pending", count:stageBreakdown.offerPending, dot:"bg-slate-300",  href:buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerPending)},
+                <StageCol title="Doc Verification" accent="bg-cyan-500" items={[
+                  { label: "Pending", count: stageBreakdown.docPending, dot: "bg-slate-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.docPending) },
+                  { label: "Uploaded", count: stageBreakdown.docUploaded, dot: "bg-blue-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.docUploaded) },
+                  { label: "Rejected", count: stageBreakdown.docRejected, dot: "bg-rose-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.docRejected) },
+                  { label: "On Hold", count: stageBreakdown.docOnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.docOnHold) },
+                ]} />
+                <StageCol title="Offer Stage" accent="bg-teal-500" items={[
+                  { label: "Awaiting Approval", count: stageBreakdown.offerAwaitingApproval, dot: "bg-slate-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerAwaitingApproval) },
+                  { label: "Pending", count: stageBreakdown.offerPending, dot: "bg-slate-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerPending) },
+                  { label: "Released", count: stageBreakdown.offerReleased, dot: "bg-purple-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerReleased) },
+                  { label: "Accepted", count: stageBreakdown.offerAccepted, dot: "bg-emerald-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerAccepted) },
+                  { label: "Rejected", count: stageBreakdown.offerRejected, dot: "bg-rose-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerRejected) },
+                  { label: "On Hold", count: stageBreakdown.offerOnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.offerOnHold) },
+                ]} />
+                <StageCol title="Onboarding" accent="bg-indigo-500" items={[
+                  { label: "Pending", count: stageBreakdown.onboardingPending, dot: "bg-slate-300", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.onboardingPending) },
+                  { label: "In Progress", count: stageBreakdown.onboardingInProgress, dot: "bg-blue-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.onboardingInProgress) },
+                  { label: "Joined", count: stageBreakdown.onboardingJoined, dot: "bg-emerald-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.onboardingJoined) },
+                  { label: "Not Joined", count: stageBreakdown.onboardingNotJoined, dot: "bg-rose-500", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.onboardingNotJoined) },
+                  { label: "On Hold", count: stageBreakdown.onboardingOnHold, dot: "bg-amber-400", href: buildIdsUrl(ROUTES.candidateHistory, stageBreakdownIds.onboardingOnHold) },
                 ]} />
               </div>
             </div>
@@ -1041,98 +1076,185 @@ jdFileType: r.jdFileType || null,
         </Card>
       </div>
 
-      {/* ROW 5: UPCOMING INTERVIEWS */}
-<div>
-  <div className="flex items-center justify-between mb-3">
-    <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest">
-      Upcoming Interviews (Next 6 Days)
-    </p>
-    {upcoming.length > 1 && (
-      <div className="flex items-center gap-2">
-        <button
-          onClick={() => carouselApi?.scrollPrev()}
-          disabled={!canScrollPrev}
-          className="h-7 w-7 rounded-full border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
-        <button
-          onClick={() => carouselApi?.scrollNext()}
-          disabled={!canScrollNext}
-          className="h-7 w-7 rounded-full border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-all"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
-      </div>
-    )}
-  </div>
+      {/* ROW 4b: ROUND-WISE REJECTION RATE */}
+      <div>
+        <SectionLabel>Round-wise Rejection Rate</SectionLabel>
+        <Card className="shadow-sm border">
+          <CardContent className="p-5 space-y-5">
+            {/* Summary */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl border bg-muted/30 p-4">
+                <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Overall Rejection Rate</p>
+                <p className={cn("text-2xl font-black mt-1", rateTone(rejectionRates.overallRate).text)}>{rejectionRates.overallRate}%</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {rejectionRates.totalRejected} of {filtered.length} candidates rejected
+                </p>
+              </div>
+              <div className="rounded-xl border bg-muted/30 p-4">
+                <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Highest Rejection Rate</p>
+                {rejectionRates.highest ? (
+                  <>
+                    <p className={cn("text-2xl font-black mt-1", rateTone(rejectionRates.highest.rate).text)}>{rejectionRates.highest.rate}%</p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">{rejectionRates.highest.label}</p>
+                  </>
+                ) : <p className="text-sm text-muted-foreground mt-2">No rejections yet</p>}
+              </div>
+              <div className="rounded-xl border bg-muted/30 p-4">
+                <p className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Most Rejections</p>
+                {rejectionRates.mostRejections ? (
+                  <>
+                    <p className="text-2xl font-black mt-1">{rejectionRates.mostRejections.rejected}</p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">{rejectionRates.mostRejections.label}</p>
+                  </>
+                ) : <p className="text-sm text-muted-foreground mt-2">No rejections yet</p>}
+              </div>
+            </div>
 
-  <Card className="shadow-sm border">
-    <CardContent className="pt-5 px-4 pb-5">
-      {upcoming.length > 0 ? (
-        <Carousel
-          setApi={setCarouselApi}
-          opts={{ align: "start", loop: false }}
-          className="w-full"
-        >
-          <CarouselContent className="-ml-3">
-            {upcoming.map(item => (
-              <CarouselItem
-                key={item.id}
-                className="pl-3 basis-full sm:basis-1/2 md:basis-1/3 lg:basis-1/4"
-              >
-                <Link href={`/candidates/${item.candidateId}`} className="block h-full">
-                  <div className="h-full p-4 rounded-xl border bg-card hover:bg-muted/30 hover:border-primary/40 transition-all group cursor-pointer">
-                    <div className="flex items-start justify-between mb-2.5">
-                      <span className="text-xs font-bold text-primary bg-primary/8 px-2 py-0.5 rounded-md">
-                        {item.roundLabel}
-                      </span>
-                      {item.isToday
-                        ? <Badge className="bg-emerald-500 text-[9px] h-4 px-1.5">TODAY</Badge>
-                        : <Badge variant="outline" className="text-[9px] h-4 px-1.5">Upcoming</Badge>}
-                    </div>
-                    <div className="space-y-1 mb-3">
-                      <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <CalendarDays className="h-3 w-3 text-primary shrink-0" />
-                        <span>
-                          {item.isToday
-                            ? "Today"
-                            : new Date(item.date + "T00:00:00").toLocaleDateString("en-IN", {
-                                day: "2-digit", month: "short", year: "numeric",
-                              })}
-                        </span>
-                      </div>
-                      {item.timeSlot && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          <Clock className="h-3 w-3 text-primary shrink-0" />
-                          <span>{item.timeSlot}</span>
-                        </div>
-                      )}
-                    </div>
-                    <div className="pt-2.5 border-t">
-                      <p className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
-                        {item.candidateName}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground truncate">{item.jobRole}</p>
-                    </div>
-                  </div>
-                </Link>
-              </CarouselItem>
-            ))}
-          </CarouselContent>
-          {/* No CarouselPrevious / CarouselNext here — arrows are in the header above */}
-        </Carousel>
-      ) : (
-        <div className="h-24 flex flex-col items-center justify-center border-2 border-dashed rounded-xl gap-1.5">
-          <CalendarDays className="h-5 w-5 text-muted-foreground/30" />
-          <p className="text-xs font-semibold text-muted-foreground/50 uppercase tracking-wider">
-            No scheduled interviews in the next 6 days
+            {/* Per-round table */}
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[720px] text-sm">
+                <thead>
+                  <tr className="text-[11px] uppercase tracking-wider text-muted-foreground border-b">
+                    <th className="text-left font-semibold py-2 pr-3">Round</th>
+                    <th className="text-right font-semibold py-2 px-3">Reached</th>
+                    <th className="text-right font-semibold py-2 px-3">Rejected</th>
+                    <th className="text-left font-semibold py-2 px-3 w-[40%]">Rejection Rate</th>
+                    <th className="text-right font-semibold py-2 pl-3">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rejectionRates.rounds.map(r => {
+                    const tone = rateTone(r.rate);
+                    return (
+                      <tr key={r.key} className="border-b last:border-0">
+                        <td className="py-2.5 pr-3 font-semibold">{r.label}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums">{r.reached}</td>
+                        <td className="py-2.5 px-3 text-right tabular-nums font-bold">{r.rejected}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="flex items-center gap-3">
+                            <div className="h-2 flex-1 rounded-full bg-muted overflow-hidden">
+                              <div className={cn("h-full rounded-full transition-all", tone.bar)} style={{ width: `${Math.min(r.rate, 100)}%` }} />
+                            </div>
+                            <span className={cn("text-[11px] font-bold px-2 py-0.5 rounded border tabular-nums min-w-[56px] text-center", tone.chip)}>
+                              {r.reached > 0 ? `${r.rate}%` : "—"}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="py-2.5 pl-3 text-right">
+                          {r.rejected > 0 ? (
+                            <Link href={buildIdsUrl(ROUTES.candidateHistory, r.rejectedIds)} className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary hover:underline">
+                              View <ChevronRight className="h-3 w-3" />
+                            </Link>
+                          ) : <span className="text-[11px] text-muted-foreground">—</span>}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="text-[11px] text-muted-foreground">
+              Rejection rate = candidates rejected at a round ÷ candidates who reached that round.
+              Onboarding counts &quot;Not Joined&quot; as a rejection. Colours: <span className="text-emerald-600 font-semibold">below 20%</span>,{" "}
+              <span className="text-amber-600 font-semibold">20–40%</span>, <span className="text-rose-600 font-semibold">40% and above</span>.
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* ROW 5: UPCOMING INTERVIEWS */}
+      <div>
+        <div className="flex items-center justify-between mb-3">
+          <p className="text-xs font-bold text-muted-foreground uppercase tracking-widest">
+            Upcoming Interviews (Next 6 Days)
           </p>
+          {upcoming.length > 1 && (
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => carouselApi?.scrollPrev()}
+                disabled={!canScrollPrev}
+                className="h-7 w-7 rounded-full border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <button
+                onClick={() => carouselApi?.scrollNext()}
+                disabled={!canScrollNext}
+                className="h-7 w-7 rounded-full border flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
-      )}
-    </CardContent>
-  </Card>
-</div>
-</div> 
+
+        <Card className="shadow-sm border">
+          <CardContent className="pt-5 px-4 pb-5">
+            {upcoming.length > 0 ? (
+              <Carousel
+                setApi={setCarouselApi}
+                opts={{ align: "start", loop: false }}
+                className="w-full"
+              >
+                <CarouselContent className="-ml-3">
+                  {upcoming.map(item => (
+                    <CarouselItem
+                      key={item.id}
+                      className="pl-3 basis-full sm:basis-1/2 md:basis-1/3 lg:basis-1/4"
+                    >
+                      <Link href={`/candidates/${item.candidateId}`} className="block h-full">
+                        <div className="h-full p-4 rounded-xl border bg-card hover:bg-muted/30 hover:border-primary/40 transition-all group cursor-pointer">
+                          <div className="flex items-start justify-between mb-2.5">
+                            <span className="text-xs font-bold text-primary bg-primary/8 px-2 py-0.5 rounded-md">
+                              {item.roundLabel}
+                            </span>
+                            {item.isToday
+                              ? <Badge className="bg-emerald-500 text-[9px] h-4 px-1.5">TODAY</Badge>
+                              : <Badge variant="outline" className="text-[9px] h-4 px-1.5">Upcoming</Badge>}
+                          </div>
+                          <div className="space-y-1 mb-3">
+                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <CalendarDays className="h-3 w-3 text-primary shrink-0" />
+                              <span>
+                                {item.isToday
+                                  ? "Today"
+                                  : new Date(item.date + "T00:00:00").toLocaleDateString("en-IN", {
+                                    day: "2-digit", month: "short", year: "numeric",
+                                  })}
+                              </span>
+                            </div>
+                            {item.timeSlot && (
+                              <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                <Clock className="h-3 w-3 text-primary shrink-0" />
+                                <span>{item.timeSlot}</span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="pt-2.5 border-t">
+                            <p className="text-sm font-semibold truncate group-hover:text-primary transition-colors">
+                              {item.candidateName}
+                            </p>
+                            <p className="text-[11px] text-muted-foreground truncate">{item.jobRole}</p>
+                          </div>
+                        </div>
+                      </Link>
+                    </CarouselItem>
+                  ))}
+                </CarouselContent>
+                {/* No CarouselPrevious / CarouselNext here — arrows are in the header above */}
+              </Carousel>
+            ) : (
+              <div className="h-24 flex flex-col items-center justify-center border-2 border-dashed rounded-xl gap-1.5">
+                <CalendarDays className="h-5 w-5 text-muted-foreground/30" />
+                <p className="text-xs font-semibold text-muted-foreground/50 uppercase tracking-wider">
+                  No scheduled interviews in the next 6 days
+                </p>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
   );
 }

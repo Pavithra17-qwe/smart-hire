@@ -9,7 +9,7 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import {
   ArrowLeft, User, Mail, Phone, Briefcase, CalendarDays, Hash, Copy, Check, FileText, ShieldCheck, Eye, Download,
-  CheckCircle2, XCircle, Loader2, AlertTriangle, History, ChevronDown, ChevronRight, Send, ClipboardList, ExternalLink, Pencil, Info,
+  CheckCircle2, XCircle, Loader2, AlertTriangle, History, ChevronDown, ChevronRight, Send, ClipboardList, ExternalLink, Pencil, Info, Upload, Paperclip, X,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { DOCUMENT_REQUIREMENTS } from '@/lib/documentRequirements';
@@ -22,6 +22,12 @@ import {
 } from '@/lib/docVerification';
 
 type Tab = 'documents' | 'bgc';
+
+// Background-check rows that get an "Upload" button for proof (e.g. a filled reference check form)
+const canAttachBgc = (k: { key: string; label: string }) => /reference/i.test(k.key) || /reference/i.test(k.label);
+const BGC_ACCEPT = '.pdf,.jpg,.jpeg,.png';
+const BGC_TYPES = ['application/pdf', 'image/jpeg', 'image/png'];
+const BGC_MAX_BYTES = 5 * 1024 * 1024;
 type Flash = { kind: 'ok' | 'warn' | 'err'; text: string } | null;
 type ActivityItem = { id: string; stage: string; action: string; status: string; feedback: string; by: string; at: number };
 
@@ -137,6 +143,32 @@ export default function CandidateDocumentDetailsPage({ params }: { params: Promi
     setFlash({ kind: 'ok', text: `${BGC_CATEGORIES.find(k => k.key === category)?.label} updated to ${status}.` });
   });
 
+  // Upload proof for a background-check item: get a signed URL, PUT the file, then record it
+  const uploadBgcFile = (category: string, label: string, file?: File | null) => {
+    if (!file) return;
+    if (!BGC_TYPES.includes(file.type)) { setFlash({ kind: 'err', text: 'Only PDF, JPG or PNG files can be uploaded.' }); return; }
+    if (file.size > BGC_MAX_BYTES) { setFlash({ kind: 'err', text: 'File must be 5 MB or smaller.' }); return; }
+    return run(`bgcup:${category}`, async () => {
+      const start = await callApi<{ uploadUrl: string; path: string; requiredHeaders?: Record<string, string> }>(
+        user, '/api/doc-verification/bgc-attachment',
+        { action: 'start', candidateId, category, fileName: file.name, contentType: file.type, size: file.size },
+      );
+      const put = await fetch(start.uploadUrl, { method: 'PUT', headers: start.requiredHeaders || { 'Content-Type': file.type }, body: file })
+        .catch(() => null);
+      if (!put || !put.ok) throw new Error('The upload was blocked by storage. Please try again.');
+      await callApi(user, '/api/doc-verification/bgc-attachment', { action: 'complete', candidateId, category, path: start.path, fileName: file.name });
+      setFlash({ kind: 'ok', text: `${file.name} uploaded for ${label}.` });
+    });
+  };
+
+  const removeBgcFile = (category: string, label: string, a: { path: string; name: string }) => {
+    if (!window.confirm(`Remove ${a.name} from ${label}?`)) return;
+    return run(`bgcrm:${a.path}`, async () => {
+      await callApi(user, '/api/doc-verification/bgc-attachment', { action: 'remove', candidateId, category, path: a.path });
+      setFlash({ kind: 'ok', text: `${a.name} removed from ${label}.` });
+    });
+  };
+
   /* ── file access ── */
   const resumeBlobUrl = () => {
     const bytes = atob(c.resumeFile.data);
@@ -146,7 +178,11 @@ export default function CandidateDocumentDetailsPage({ params }: { params: Promi
   };
 
   const signedUrl = async (f: CandidateFile | HistoryFile, mode: 'inline' | 'attachment') => {
-    const res = await callApi<{ url: string }>(user, '/api/doc-verification/file', { candidateId, path: f.path, mode });
+    // Background-check uploads are served by their own route (they aren't in the candidate's documents list)
+    const bgcCategory = (f as any).bgcCategory as string | undefined;
+    const res = bgcCategory
+      ? await callApi<{ url: string }>(user, '/api/doc-verification/bgc-attachment', { action: 'view', candidateId, category: bgcCategory, path: f.path, mode })
+      : await callApi<{ url: string }>(user, '/api/doc-verification/file', { candidateId, path: f.path, mode });
     return res.url;
   };
 
@@ -343,7 +379,44 @@ export default function CandidateDocumentDetailsPage({ params }: { params: Promi
                             <p className="font-semibold">{k.label}</p>
                             <p className="text-xs text-muted-foreground">{k.hint}</p>
                           </td>
-                          <td className="px-4 py-3.5"><StatusBadge status={e.status} /></td>
+                          <td className="px-4 py-3.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <StatusBadge status={e.status} />
+                              {canAttachBgc(k) && (
+                                <>
+                                  <input id={`bgc-file-${k.key}`} type="file" accept={BGC_ACCEPT} className="hidden"
+                                    onChange={ev => { uploadBgcFile(k.key, k.label, ev.target.files?.[0]); ev.target.value = ''; }} />
+                                  <Button asChild size="sm" variant="outline" className="h-7 gap-1 px-2 text-[11px]">
+                                    <label htmlFor={`bgc-file-${k.key}`} className={cn('cursor-pointer', busy === `bgcup:${k.key}` && 'pointer-events-none opacity-60')}>
+                                      {busy === `bgcup:${k.key}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+                                      {busy === `bgcup:${k.key}` ? 'Uploading…' : 'Upload'}
+                                    </label>
+                                  </Button>
+                                </>
+                              )}
+                            </div>
+                            {canAttachBgc(k) && Array.isArray(c.bgcAttachments?.[k.key]) && c.bgcAttachments[k.key].length > 0 && (
+                              <ul className="mt-2 space-y-1">
+                                {(c.bgcAttachments[k.key] as any[]).map((a, i) => (
+                                  <li key={`${a.path}-${i}`} className="flex items-center gap-1.5 text-[11px]">
+                                    <Paperclip className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                    <button type="button" title={a.name}
+                                      onClick={() => openPreview({ key: `bgc_${k.key}`, type: `${k.label} file`, name: a.name, path: a.path, size: a.size, contentType: a.contentType, uploadedAt: a.uploadedAt, source: 'upload', bgcCategory: k.key } as any)}
+                                      className="max-w-[160px] truncate font-semibold text-sky-700 hover:underline">
+                                      {a.name}
+                                    </button>
+                                    <span className="text-muted-foreground">· {fmtDate(a.uploadedAt)}</span>
+                                    <button type="button" title="Remove file" aria-label={`Remove ${a.name}`}
+                                      onClick={() => removeBgcFile(k.key, k.label, a)}
+                                      disabled={busy === `bgcrm:${a.path}`}
+                                      className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50">
+                                      {busy === `bgcrm:${a.path}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <X className="h-3 w-3" />}
+                                    </button>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </td>
                           <td className="px-4 py-3.5">{touched ? e.verifiedByName || '—' : '—'}</td>
                           <td className="px-4 py-3.5">{e.verificationDate ? fmtDate(e.verificationDate) : '—'}</td>
                           <td className="max-w-[260px] px-4 py-3.5">
@@ -588,7 +661,7 @@ function BgcModal({ categoryKey, entry, busy, onClose, onSubmit }: {
       </>}>
       <div className="space-y-4 p-5">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
+          <div className="relative">
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">Verification status</label>
             <select value={status} onChange={e => { setStatus(e.target.value as BgcStatus); setErr(''); }}
               className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary/30">
@@ -597,8 +670,12 @@ function BgcModal({ categoryKey, entry, busy, onClose, onSubmit }: {
           </div>
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-slate-700">Verification date</label>
-            <input type="date" value={date} max={today} disabled={status === 'Not Started'} onChange={e => { setDate(e.target.value); setErr(''); }}
-              className="h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary/30 disabled:bg-slate-100" />
+            {/* Own positioned box so the calendar button can't spread over the status dropdown */}
+            <div className="relative overflow-hidden rounded-lg">
+              <input type="date" value={date} max={today} disabled={status === 'Not Started'} onChange={e => { setDate(e.target.value); setErr(''); }}
+                onClick={e => { if (status !== 'Not Started') e.currentTarget.showPicker?.(); }}
+                className="relative h-10 w-full rounded-lg border bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary/30 disabled:bg-slate-100" />
+            </div>
           </div>
         </div>
         <div>
@@ -618,10 +695,13 @@ function BgcModal({ categoryKey, entry, busy, onClose, onSubmit }: {
 function SubmittedDetails({ details }: { details: any }) {
   const [open, setOpen] = useState(false);
   const [showAcc, setShowAcc] = useState(false);
+  const references: { name: string; phone: string }[] = Array.isArray(details?.references)
+    ? details.references.map((r: any) => ({ name: String(r?.name ?? '').trim(), phone: String(r?.phone ?? '').trim() }))
+    : [];
   return (
     <div className="overflow-hidden rounded-xl border bg-white shadow-sm">
       <button type="button" onClick={() => setOpen(o => !o)} className="w-full text-left">
-        <SectionHeader icon={User} title="Candidate-Submitted Details (Personal, Education, Bank, Address)"
+        <SectionHeader icon={User} title="Candidate-Submitted Details (Personal, Education, Bank, Address, References)"
           right={open ? <ChevronDown className="h-4 w-4 text-sky-700" /> : <ChevronRight className="h-4 w-4 text-sky-700" />} />
       </button>
       {open && (
@@ -647,6 +727,30 @@ function SubmittedDetails({ details }: { details: any }) {
               </div>
             </div>
           ))}
+
+          {/* References added by the candidate on the document form */}
+          <div>
+            <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-600">
+              References{references.length ? ` (${references.length})` : ''}
+            </p>
+            {references.length ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {references.map((r, i) => (
+                  <div key={`${r.phone}-${i}`} className="rounded-lg border bg-slate-50 px-3 py-2.5">
+                    <p className="text-[11px] text-muted-foreground">Reference {i + 1}</p>
+                    <p className="break-words text-sm font-semibold">{r.name || '—'}</p>
+                    {r.phone ? (
+                      <a href={`tel:${r.phone}`} className="mt-0.5 inline-flex items-center gap-1 text-sm text-sky-700 hover:underline">
+                        <Phone className="h-3.5 w-3.5" /> {r.phone}
+                      </a>
+                    ) : <p className="text-sm text-muted-foreground">—</p>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">No references added.</p>
+            )}
+          </div>
         </div>
       )}
     </div>

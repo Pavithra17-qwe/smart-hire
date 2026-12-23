@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { getScreeningDisplayStatus } from '@/lib/screeningStatus';
+import { getOfferDisplayStatus, OFFER_DISPLAY_STATUSES } from '@/lib/offerStageStatus';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
@@ -37,14 +38,16 @@ const StageStatusBadge = ({ status }: { status: Status }) => {
     const normalized = displayStatus.toLowerCase();
 
     let color = "!bg-gray-100 !text-gray-700";
-    if (["rejected", "not joined"].includes(normalized)) color = "!bg-red-100 !text-red-700";
+    if (["rejected", "not joined", "offer declined"].includes(normalized)) color = "!bg-red-100 !text-red-700";
     else if (["accepted", "selected", "completed", "joined", "verified"].includes(normalized)) color = "!bg-green-100 !text-green-700";
     else if (["scheduled", "uploaded"].includes(normalized)) color = "!bg-blue-100 !text-blue-700";
     else if (normalized === "released") color = "!bg-orange-100 !text-orange-700";
-else if (normalized === "interview submitted") color = "!bg-purple-100 !text-purple-700";
-else if (normalized === "needs manual review") color = "!bg-orange-100 !text-orange-700";
-else if (normalized === "in progress") color = "!bg-purple-100 !text-purple-700";
+    else if (normalized === "interview submitted") color = "!bg-purple-100 !text-purple-700";
+    else if (normalized === "needs manual review") color = "!bg-orange-100 !text-orange-700";
+    else if (normalized === "in progress") color = "!bg-purple-100 !text-purple-700";
     else if (normalized === "locked") color = "!bg-gray-100 !text-gray-500";
+    else if (normalized === "in negotiation") color = "!bg-purple-100 !text-purple-700";
+    else if (normalized.startsWith("awaiting ") || normalized === "ctc not sent") color = "!bg-amber-100 !text-amber-700";
     else if (normalized === "on hold") color = "!bg-amber-100 !text-amber-700";
 
     return <Badge className={`capitalize ${color}`}>{displayStatus}</Badge>;
@@ -72,7 +75,7 @@ const STAGE_OPTIONS = {
     hr: ['Pending', 'Scheduled', 'Selected', 'Rejected', 'On Hold'],
     // NEW: Document Verification options (reads documentStatus)
     document: ['Locked', 'Pending', 'Uploaded', 'Verified', 'Rejected', 'On Hold'],
-    offer: ['Pending', 'Released', 'Accepted', 'Rejected', 'On Hold'],
+    offer: OFFER_DISPLAY_STATUSES,
     // NEW: Onboarding options (reads onboardingStatus)
     onboarding: ['Locked', 'Pending', 'In Progress', 'Joined', 'Not Joined', 'On Hold'],
 };
@@ -88,9 +91,9 @@ const INITIAL_FILTERS = {
 const toLocalISODate = (v: any): string => {
     const d: Date | null =
         v?.toDate ? v.toDate()
-        : typeof v?.seconds === 'number' ? new Date(v.seconds * 1000)
-        : v ? new Date(v)
-        : null;
+            : typeof v?.seconds === 'number' ? new Date(v.seconds * 1000)
+                : v ? new Date(v)
+                    : null;
     if (!d || isNaN(d.getTime())) return '';
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
@@ -314,8 +317,8 @@ export default function CandidateHistoryPage() {
 
             // ── Screening Status filter — reads from l1Status ─────────────────
             const screeningMatch =
-            !filters.screening ||
-            getScreeningDisplayStatus(candidate).toLowerCase() === filters.screening.toLowerCase();
+                !filters.screening ||
+                getScreeningDisplayStatus(candidate).toLowerCase() === filters.screening.toLowerCase();
 
             // ── L1 filter reads from l2Status (shifted) ───────────────────────
             const l1Match =
@@ -332,7 +335,7 @@ export default function CandidateHistoryPage() {
 
             const offerMatch =
                 !filters.offer ||
-                (candidate.offerStatus ?? 'Pending').toLowerCase() === filters.offer.toLowerCase();
+                getOfferDisplayStatus(candidate).toLowerCase() === filters.offer.toLowerCase();
 
             // ── NEW: Document Verification filter — reads documentStatus ──────
             const documentMatch =
@@ -367,12 +370,12 @@ export default function CandidateHistoryPage() {
                     const fallback = (field === 'documentStatus' || field === 'onboardingStatus')
                         ? 'Locked'
                         : 'Pending';
-                
+
                     const actualStatus =
                         urlStage === 'screening'
                             ? getScreeningDisplayStatus(candidate)
                             : ((candidate as any)[field] ?? fallback);
-                
+
                     stageStatusMatch =
                         String(actualStatus).toLowerCase() === urlStatus.toLowerCase();
                 }
@@ -801,10 +804,10 @@ export default function CandidateHistoryPage() {
                                             <StageStatusBadge status={candidate.resumeReviewStatus} />
                                         </TableCell>
                                         {/* Screening Status reads from l1Status */}
-                                       {/* Screening Status: displays derived interview status */}
-<TableCell className="align-top">
-    <StageStatusBadge status={getScreeningDisplayStatus(candidate)} />
-</TableCell>
+                                        {/* Screening Status: displays derived interview status */}
+                                        <TableCell className="align-top">
+                                            <StageStatusBadge status={getScreeningDisplayStatus(candidate)} />
+                                        </TableCell>
                                         {/* L1 Status reads from l2Status */}
                                         <TableCell className="align-top">
                                             <StageStatusBadge status={candidate.l2Status} />
@@ -820,7 +823,7 @@ export default function CandidateHistoryPage() {
                                             <StageStatusBadge status={(candidate as any).documentStatus ?? 'Locked'} />
                                         </TableCell>
                                         <TableCell className="align-top">
-                                            <StageStatusBadge status={candidate.offerStatus} />
+                                            <StageStatusBadge status={getOfferDisplayStatus(candidate)} />
                                         </TableCell>
                                         {/* NEW: Onboarding reads onboardingStatus */}
                                         <TableCell className="align-top">

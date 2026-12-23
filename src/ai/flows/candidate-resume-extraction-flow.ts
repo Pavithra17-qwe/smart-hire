@@ -2,7 +2,7 @@
 
 import { z } from 'genkit';
 import mammoth from 'mammoth';
-import pdfParse from 'pdf-parse'; 
+import pdfParse from 'pdf-parse';
 
 const CandidateResumeExtractionInputSchema = z.object({
   fileName: z.string(),
@@ -24,9 +24,82 @@ const CandidateResumeExtractionOutputSchema = z.object({
   noticePeriod: z.enum(["Immediate", "15 Days", "30 Days", "60 Days", "90 Days"]).optional(),
   isComfortableOnsite: z.enum(["Yes", "No"]).optional(),
   currentCompany: z.string().optional(),
+  companies: z.array(z.string()).optional(),     // ← NEW: every employer found on the resume
   skills: z.array(z.string()).optional(),
 });
 export type CandidateResumeExtractionOutput = z.infer<typeof CandidateResumeExtractionOutputSchema>;
+
+// ─── Employers on the resume ─────────────────────────────────────────────────
+// Best-effort: looks inside the work-experience section for lines that name a company
+// ("… Pvt Ltd", "… Technologies", "Company: …", "at …"). The candidate can still add
+// companies that are missed on the document-upload form.
+const COMPANY_SUFFIX = /\b(?:pvt\.?|private|ltd\.?|limited|llp|inc\.?|corp\.?|corporation|technologies|technology|tech|solutions|systems|services|software|softwares|consulting|consultancy|consultants|labs|infotech|infosystems|infoways|global|enterprises?|industries|networks|digital|analytics|it\s+services)\b/i;
+const NOT_COMPANY = /@|https?:|www\.|\b(?:university|college|school|institute|academy|board|cbse|icse|b\.?\s?tech|m\.?\s?tech|bachelor|master|degree|certification|certified|course|project\s*(?:name|title)?|client\s*:|tools?\s*:|environment\s*:|skills?\s*:)\b/i;
+const ROLE_OR_DATE = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b(?:engineer|developer|analyst|tester|manager|lead|intern|trainee|executive|architect|designer|administrator|specialist|present|current)\b/i;
+const EMPLOY_VERB = /\b(?:work(?:ed|ing)|employed|join(?:ed)?|associated|serv(?:ed|ing))\b/i;
+// "… as a Test Engineer in HCL Technologies, Chennai, from …" → "HCL Technologies"
+const IN_COMPANY = /\b(?:in|at|with|for)\s+([A-Z][A-Za-z0-9&.'\s]{1,60}?)(?=\s*(?:,|\(|\.\s|\.$|\bfrom\b|\bsince\b|\btill\b|\buntil\b|\bas\b|\s[-–—|]\s|$))/g;
+const SECTION_START = /^(?:professional|work|employment|career)?\s*(?:experience|history|employment\s*history|work\s*history|career\s*history)(?:\s*details)?\s*[:\-–]*\s*$/i;
+const SECTION_END = /^(?:education|academic|qualifications?|skills?|technical\s*skills|projects?|certifications?|achievements?|awards?|declaration|personal\s*(?:details|information)|hobbies|languages?|interests?|strengths?|summary|objective|profile)\b.{0,25}$/i;
+
+function cleanCompany(raw: string): string {
+  let c = raw
+    .replace(/^(?:company|organi[sz]ation|employer|working\s+(?:at|with|in)|worked\s+(?:at|with|in)|currently\s+(?:working\s+)?(?:at|with|in))\s*[:\-–]?\s*/i, '')
+    .replace(/^[•·*\-–\s]+/, '');
+  // cut at separators / dates / designation
+  c = c.split(/\s[|–—]\s|\s-\s|\s\(|,|\s(?:from|since|as)\s|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s*\d{2,4}|\s\d{4}\b|\s\d{1,2}\/\d{2,4}/i)[0];
+  return c.replace(/[\s.:;\-–]+$/, '').trim();
+}
+
+function extractCompaniesFromText(text: string, currentCompany?: string): string[] {
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+
+  // Narrow to the experience section(s) when the resume has one
+  let section: string[] = [];
+  let inside = false;
+  for (const l of lines) {
+    if (SECTION_START.test(l)) { inside = true; continue; }
+    if (inside && SECTION_END.test(l)) { inside = false; continue; }
+    if (inside) section.push(l);
+  }
+  if (!section.length) section = lines;
+
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string) => {
+    const c = cleanCompany(name);
+    if (c.length < 3 || c.length > 60 || /\d{3,}/.test(c) || NOT_COMPANY.test(c) || ROLE_OR_DATE.test(c)) return;
+    const key = c.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ')
+      .replace(/\b(pvt|private|ltd|limited|llp|inc|corp|corporation|co|company|the)\b/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    if (!key || seen.has(key)) return;
+    // a bare suffix word ("Software", "Technologies Pvt Ltd") is not a company name
+    if (!key.replace(new RegExp(COMPANY_SUFFIX.source, 'gi'), ' ').replace(/[^a-z0-9]/gi, '').trim()) return;
+    seen.add(key);
+    found.push(c);
+  };
+
+  if (currentCompany) add(currentCompany);
+  for (const l of section) {
+    const labelled = l.match(/(?:company|organi[sz]ation|employer)\s*[:\-–]\s*(.+)/i);
+    if (labelled) { add(labelled[1]); continue; }
+    // "Worked as a Senior Engineer in CSS Corp pvt, Chennai, from …" — take the last "in/at/with/for <Name>"
+    const inMatches = Array.from(l.matchAll(IN_COMPANY));
+    const last = inMatches[inMatches.length - 1]?.[1]?.split(/\s(?:in|at|with|for)\s/).pop();
+    if (last && (EMPLOY_VERB.test(l) || COMPANY_SUFFIX.test(last))) { add(last); continue; }
+    if (COMPANY_SUFFIX.test(l) && !NOT_COMPANY.test(l) && l.length <= 120) {
+      // "Senior QA | Acme Technologies Pvt Ltd | 2021 - Present" → pick the part that names the company
+      const parts = l.split(/\s[|–—]\s|\s-\s|,/);
+      add(parts.find(p => COMPANY_SUFFIX.test(p)) ?? l);
+    }
+  }
+  // "Organization: …" / "Company: …" lines anywhere (e.g. under Projects) also name employers
+  for (const l of lines) {
+    const labelled = l.match(/^(?:[•·*\-–\s]*)(?:company|organi[sz]ation|employer)\s*[:\-–]\s*(.+)/i);
+    if (labelled) add(labelled[1]);
+  }
+  return found.slice(0, 10);
+}
 
 function parseResumeText(text: string): CandidateResumeExtractionOutput {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
@@ -134,19 +207,20 @@ function parseResumeText(text: string): CandidateResumeExtractionOutput {
   }
 
   return {
-    candidateName:  nameLine ? toTitleCase(nameLine) : undefined,
-    candidateEmail: email    || undefined,
-    phoneNumber:    phone    || undefined,
-    experience:     experience || undefined,
-    currentLocation:      currentLocation || undefined,
-    permanentLocation:    permanentLocation || undefined,
+    candidateName: nameLine ? toTitleCase(nameLine) : undefined,
+    candidateEmail: email || undefined,
+    phoneNumber: phone || undefined,
+    experience: experience || undefined,
+    currentLocation: currentLocation || undefined,
+    permanentLocation: permanentLocation || undefined,
     candidateDesignation: candidateDesignation || undefined,
-    currentCtc:     currentCtc || undefined,
-    expectedCtc:    expectedCtc || undefined,
+    currentCtc: currentCtc || undefined,
+    expectedCtc: expectedCtc || undefined,
     noticePeriod,
     isComfortableOnsite,
     currentCompany: currentCompany || undefined,
-    skills:         skills.length > 0 ? skills : undefined,
+    companies: (() => { const c = extractCompaniesFromText(text, currentCompany); return c.length ? c : undefined; })(),
+    skills: skills.length > 0 ? skills : undefined,
   };
 }
 
@@ -161,7 +235,7 @@ export async function candidateResumeExtraction(
     currentLocation: undefined, permanentLocation: undefined,
     candidateDesignation: undefined, isComfortableOnsite: undefined,
     currentCtc: undefined, expectedCtc: undefined,
-    noticePeriod: undefined, currentCompany: undefined, skills: undefined,
+    noticePeriod: undefined, currentCompany: undefined, companies: undefined, skills: undefined,
   };
 
   let text = '';
@@ -204,4 +278,9 @@ export async function candidateResumeExtraction(
   const result = parseResumeText(text);
   console.log('Parsed result:', JSON.stringify(result));
   return result;
+}
+// Used by the candidate document-upload form: companies listed on an already-saved resume
+export async function extractResumeCompanies(input: { fileType: string; fileDataB64: string }): Promise<string[]> {
+  const result = await candidateResumeExtraction({ fileName: 'resume', fileType: input.fileType, fileDataB64: input.fileDataB64 });
+  return result.companies || [];
 }

@@ -2,11 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
 import { Timestamp } from 'firebase-admin/firestore';
 import { adminDb } from '@/lib/firebaseAdmin';
+import { acceptedFields, candidateResponseOnCycle, tidyCtc } from '@/lib/ctcNegotiation';
 
 export const runtime = 'nodejs';
 
-type Approver = 'avp' | 'bh';
-const LABEL: Record<Approver, string> = { avp: 'AVP', bh: 'Business Head' };
+// Order: AVP → candidate (accepts the proposed CTC) → Business Head
+type Approver = 'avp' | 'candidate' | 'bh';
+const LABEL: Record<Approver, string> = { avp: 'AVP', candidate: 'Candidate', bh: 'Business Head' };
 
 async function loadToken(token: string) {
   if (!token || token.length < 20) return null;
@@ -27,11 +29,13 @@ export async function GET(req: NextRequest) {
 
   return NextResponse.json({
     candidateName: c.candidateName || '',
-    designation:   c.candidateDesignation || '',
-    approverName:  oa[t.approver]?.name || '',
-    approverRole:  LABEL[t.approver],
-    myDecision:    oa[t.approver]?.decision || null,
-    overall:       oa.status,
+    designation: c.candidateDesignation || '',
+    approverName: oa[t.approver]?.name || '',
+    approverRole: LABEL[t.approver],
+    myDecision: oa[t.approver]?.decision || null,
+    overall: oa.status,
+    // Only the candidate sees the CTC on the page (approvers get it in their email)
+    ...(t.approver === 'candidate' ? { isCandidate: true, ctc: oa.candidate?.proposedCtc || '' } : {}),
   });
 }
 
@@ -49,7 +53,7 @@ export async function POST(req: NextRequest) {
   if (!t) return NextResponse.json({ error: 'This link is invalid.' }, { status: 404 });
 
   const ref = adminDb.collection('candidates').doc(t.candidateId);
-  const other: Approver = t.approver === 'avp' ? 'bh' : 'avp';
+  const tokenRef = adminDb.collection('offer_approval_tokens').doc(token);
 
   let blocked = '';
   let overall = 'Pending';
@@ -58,6 +62,8 @@ export async function POST(req: NextRequest) {
   try {
     await adminDb.runTransaction(async tx => {
       const snap = await tx.get(ref);
+      // HR may have resent the request (new link, possibly new CTC) since this page was opened
+      if (!(await tx.get(tokenRef)).exists) { blocked = 'This link has been replaced by a newer one. Please use the latest email.'; return; }
       const c: any = snap.data();
       const oa = c?.offerApproval;
       if (!oa) { blocked = 'This request no longer exists.'; return; }
@@ -76,21 +82,31 @@ export async function POST(req: NextRequest) {
       };
 
       if (decision === 'reject') {
-        // ANY single rejection → candidate is rejected immediately
+        // ANY single rejection → candidate is rejected immediately.
+        // AVP / candidate rejections can be reopened by HR with Resend, which restores prevFinalStatus.
         overall = 'Rejected';
         upd['offerApproval.status'] = 'Rejected';
+        upd['offerApproval.prevFinalStatus'] = c.finalStatus || null;
         upd.finalStatus = 'Rejected';
         upd.rejectionDate = now;
         upd.offerStatus = 'Locked';
         upd.offerApprovalFeedback = `Rejected by ${LABEL[t.approver]} (${oa[t.approver].name}): ${cleanReason}`;
-      } else if (oa[other]?.decision === 'Approved') {
-        // BOTH approved → unlock the offer stage
+      } else if (t.approver === 'candidate') {
+        // Candidate accepted the CTC → HR must now enter the Business Head details.
+        Object.assign(upd, acceptedFields(c, oa.candidate.proposedCtc));
+      } else if (oa[t.approver === 'avp' ? 'bh' : 'avp']?.decision === 'Approved') {
+        // All approvals are in → unlock the offer stage
         overall = 'Approved';
         upd['offerApproval.status'] = 'Approved';
         upd.offerStatus = 'Pending';
       } else if (t.approver === 'avp' && oa.stage) {
-        // AVP approved → HR must now enter the Business Head details
-        upd['offerApproval.stage'] = 'awaiting-bh';
+        // AVP approved → HR must now send the proposed CTC to the candidate
+        upd['offerApproval.stage'] = 'awaiting-candidate';
+        upd['offerApproval.originalCtc'] = tidyCtc(oa.form?.proposedCtc);
+        upd['offerApproval.approvedCtc'] = tidyCtc(oa.form?.proposedCtc);
+      }
+      if (t.approver === 'candidate') {
+        Object.assign(upd, candidateResponseOnCycle(c, decision === 'approve' ? 'Accepted' : 'Declined', cleanReason, now));
       }
       tx.update(ref, upd);
       cand = c;
@@ -116,7 +132,7 @@ export async function POST(req: NextRequest) {
       schedulingNotes: '', scheduledDate: null, timeSlot: null, panelUid: null, panelName: null,
       updatedBy: `approver:${t.approver}`,
       updatedByName: `${approverName} (${LABEL[t.approver]})`,
-      updatedByRole: 'approver',
+      updatedByRole: t.approver === 'candidate' ? 'candidate' : 'approver',
       updatedAt: Timestamp.now(),
     });
   } catch (e) { console.error('[offer-approval/decide] history write failed', e); }
@@ -136,11 +152,15 @@ export async function POST(req: NextRequest) {
 
       const appUrl = (process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin).replace(/\/$/, '');
       const headline =
-        overall === 'Approved' ? 'Both approvers have approved — the Offer Stage is now unlocked.'
-        : overall === 'Rejected' ? 'The candidate has been marked as Rejected.'
-        : t.approver === 'avp' && cand?.offerApproval?.stage
-          ? `Next step: open the candidate in SmartHire and enter the Business Head details to send the approval request.\n${appUrl}/candidates/${t.candidateId}`
-          : 'Waiting for the other approver.';
+        overall === 'Approved' ? 'All approvals are in — the Offer Stage is now unlocked.'
+          : overall === 'Rejected' ? (t.approver === 'bh'
+            ? 'The candidate has been marked as Rejected.'
+            : `The candidate has been marked as Rejected. To revise and try again, open the Offer Stage and choose ${t.approver === 'candidate' ? 'Request for Negotiation or ' : ''}Resend.\n${appUrl}/candidates/${t.candidateId}`)
+            : t.approver === 'candidate'
+              ? `Accepted CTC: ${cand?.offerApproval?.candidate?.proposedCtc || '—'}\nNext step: open the candidate in SmartHire and enter the Business Head details to send the approval request.\n${appUrl}/candidates/${t.candidateId}`
+              : t.approver === 'avp' && cand?.offerApproval?.stage
+                ? `Next step: open the candidate in SmartHire, enter the proposed CTC and send it to the candidate.\n${appUrl}/candidates/${t.candidateId}`
+                : 'Waiting for the other approver.';
       const body =
         `${approverName} (${LABEL[t.approver]}) has ${decisionWord.toUpperCase()} the offer for ${cand?.candidateName || 'the candidate'}.` +
         (decision === 'reject' ? `\n\nReason: ${String(reason).trim()}` : '') +

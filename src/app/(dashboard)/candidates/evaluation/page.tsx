@@ -18,7 +18,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useToast } from "@/hooks/use-toast";
 import {
   Loader2, UserPlus, Upload, FileCheck, Sparkles, Info,
-  Bot, ClipboardList, Code2, AlignLeft, RotateCcw, AlertCircle,
+  Bot, ClipboardList, Code2, AlignLeft, RotateCcw, AlertCircle, Camera, Trash2,
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -53,59 +53,59 @@ const phoneRegex = /^[6-9]\d{9}$/;
 // ─────────────────────────────────────────────────────────────────────────────
 const RESET_INTERVIEW_CYCLE_DATA: Record<string, any> = {
   // Resume Review
-  resumePanelUid:        null, resumePanelName:  null, resumePanelEmail: null,
+  resumePanelUid: null, resumePanelName: null, resumePanelEmail: null,
   resumeAssignedByEmail: null, resumeAssignedByUid: null,
-  resumeFeedback:        '',   resumeHRFeedback: '', resumePanelFeedback: null, resumePanelDecision: null,
-  resumeHoldFeedback:    null, resumeReviewPrevStatus: null,
+  resumeFeedback: '', resumeHRFeedback: '', resumePanelFeedback: null, resumePanelDecision: null,
+  resumeHoldFeedback: null, resumeReviewPrevStatus: null,
   resumeReviewedByEmail: null, resumeReviewedByUid: null, resumeReviewedByName: null,
 
   // Screening Round / L1 (AI or manual interview)
-  l1InterviewType:       null,
-  l1ScheduledDate:       null, l1TimeSlot: null, l1SchedulingNotes: null,
-  l1PanelUid:            null, l1PanelName: null, l1PanelEmail: null,
-  l1InterviewerUid:      null, l1InterviewerName: null, l1InterviewerEmail: null,
-  l1Feedback:            null,
-  l1HoldFeedback:        null, l1PrevStatus: null,
-  l1AIInterviewToken:    null, l1AIInterviewUrl: null, l1AIInterviewSentAt: null,
-  l1AIStatus:            null,
-  l1AIScore:             null, l1AITechnicalScore: null, l1AICommunicationScore: null,
+  l1InterviewType: null,
+  l1ScheduledDate: null, l1TimeSlot: null, l1SchedulingNotes: null,
+  l1PanelUid: null, l1PanelName: null, l1PanelEmail: null,
+  l1InterviewerUid: null, l1InterviewerName: null, l1InterviewerEmail: null,
+  l1Feedback: null,
+  l1HoldFeedback: null, l1PrevStatus: null,
+  l1AIInterviewToken: null, l1AIInterviewUrl: null, l1AIInterviewSentAt: null,
+  l1AIStatus: null,
+  l1AIScore: null, l1AITechnicalScore: null, l1AICommunicationScore: null,
   l1AIBodyLanguageScore: null, l1AIEyeContactScore: null,
-  l1AISummary:           '',   l1AIFeedback: '', l1AIRecommendation: null,
-  l1AIStrengths:         [],   l1AIImprovements: [],
-  l1AIAnsweredCount:     null, l1AITotalQuestions: null,
-  l1AISuspicionFlags:    [],   l1AIGazeBreakdown: null, l1AIIntegrityStatus: null,
-  l1AIQuestions:         [],   l1AITranscripts: [], l1AITimings: [],
+  l1AISummary: '', l1AIFeedback: '', l1AIRecommendation: null,
+  l1AIStrengths: [], l1AIImprovements: [],
+  l1AIAnsweredCount: null, l1AITotalQuestions: null,
+  l1AISuspicionFlags: [], l1AIGazeBreakdown: null, l1AIIntegrityStatus: null,
+  l1AIQuestions: [], l1AITranscripts: [], l1AITimings: [],
   l1AIVideoAnalysisSource: null, l1AIEvaluationStatus: null,
-  l1AIVideoUrl:          '',   l1AICodeAnswer: '',
-  l1AIExpiredReason:     null, l1AIExpiredAt: null,
-  l1RescheduleUsed:      false,
+  l1AIVideoUrl: '', l1AICodeAnswer: '',
+  l1AIExpiredReason: null, l1AIExpiredAt: null,
+  l1RescheduleUsed: false,
   l1PreviousScheduledDate: null, l1PreviousTimeSlot: null,
-  l1RescheduledBy:       null, l1RescheduledAt: null,
+  l1RescheduledBy: null, l1RescheduledAt: null,
 
   // L1 Technical Round (l2)
-  l2ScheduledDate:       null, l2TimeSlot: null, l2SchedulingNotes: null,
-  l2PanelUid:            null, l2PanelName: null, l2PanelEmail: null,
-  l2InterviewerUid:      null, l2InterviewerName: null, l2InterviewerEmail: null,
-  l2Feedback:            null,
-  l2HoldFeedback:        null, l2PrevStatus: null,
+  l2ScheduledDate: null, l2TimeSlot: null, l2SchedulingNotes: null,
+  l2PanelUid: null, l2PanelName: null, l2PanelEmail: null,
+  l2InterviewerUid: null, l2InterviewerName: null, l2InterviewerEmail: null,
+  l2Feedback: null,
+  l2HoldFeedback: null, l2PrevStatus: null,
 
   // L2 Manager Round — status was previously NEVER reset on re-evaluation
-  l2ManagerStatus:            'Locked',
-  l2ManagerScheduledDate:     null, l2ManagerTimeSlot: null, l2ManagerSchedulingNotes: null,
-  l2ManagerPanelUid:          null, l2ManagerPanelName: null, l2ManagerPanelEmail: null,
-  l2ManagerInterviewerUid:    null, l2ManagerInterviewerName: null, l2ManagerInterviewerEmail: null,
-  l2ManagerFeedback:          null,
-  l2ManagerHoldFeedback:      null, l2ManagerPrevStatus: null,
+  l2ManagerStatus: 'Locked',
+  l2ManagerScheduledDate: null, l2ManagerTimeSlot: null, l2ManagerSchedulingNotes: null,
+  l2ManagerPanelUid: null, l2ManagerPanelName: null, l2ManagerPanelEmail: null,
+  l2ManagerInterviewerUid: null, l2ManagerInterviewerName: null, l2ManagerInterviewerEmail: null,
+  l2ManagerFeedback: null,
+  l2ManagerHoldFeedback: null, l2ManagerPrevStatus: null,
 
   // HR Round
-  hrScheduledDate:       null, hrTimeSlot: null, hrSchedulingNotes: null,
-  hrInterviewerEmail:    null, hrInterviewerUid: null,
-  hrFeedback:            null,
-  hrHoldFeedback:        null, hrPrevStatus: null,
+  hrScheduledDate: null, hrTimeSlot: null, hrSchedulingNotes: null,
+  hrInterviewerEmail: null, hrInterviewerUid: null,
+  hrFeedback: null,
+  hrHoldFeedback: null, hrPrevStatus: null,
 
   // Offer Stage
-  offerFeedback:         null,
-  offerHoldFeedback:     null, offerPrevStatus: null,
+  offerFeedback: null,
+  offerHoldFeedback: null, offerPrevStatus: null,
 };
 // ─── AI Scoring helper (unchanged) ────────────────────────────────────────────
 async function computeMatchScore(
@@ -125,8 +125,8 @@ async function computeMatchScore(
 
   try {
     const hasManualText = !!project.jdFileData?.trim() && project.jdFileType === 'manual';
-    const hasJdText     = !!project.jdText?.trim();
-    const hasJdFile     = !!project.jdFileDataB64;
+    const hasJdText = !!project.jdText?.trim();
+    const hasJdFile = !!project.jdFileDataB64;
     const hasJdFileData = !!project.jdFileData && project.jdFileType !== 'manual';
 
 
@@ -160,32 +160,34 @@ async function computeMatchScore(
 
 
     const result = await candidateMatchScoring({
-      jdText:            resolvedJdText || undefined,
-      jdFileDataB64:     resolvedJdFile || undefined,
-      jdFileType:        resolvedJdFile ? resolvedJdType : undefined,
+      jdText: resolvedJdText || undefined,
+      jdFileDataB64: resolvedJdFile || undefined,
+      jdFileType: resolvedJdFile ? resolvedJdType : undefined,
       resumeFileDataB64: resumeFile.data,
-      resumeFileType:    resumeFile.type,
+      resumeFileType: resumeFile.type,
       candidateProfile: {
-        experience:          formData.experience          || '',
-        currentCtc:          formData.currentCtc          || '',
-        expectedCtc:         formData.expectedCtc         || '',
-        noticePeriod:        formData.noticePeriod        || '',
-        currentLocation:     formData.currentLocation     || '',
+        experience: formData.experience || '',
+        currentCtc: formData.currentCtc || '',
+        expectedCtc: formData.expectedCtc || '',
+        noticePeriod: formData.noticePeriod || '',
+        currentLocation: formData.currentLocation || '',
         isComfortableOnsite: formData.isComfortableOnsite || '',
-        designation:         formData.candidateDesignation || '',
+        designation: formData.candidateDesignation || '',
       },
     });
 
 
-    const score   = typeof result.matchScore === "number" ? result.matchScore : 0;
+    const score = typeof result.matchScore === "number" ? result.matchScore : 0;
     const summary = result.summary?.trim() || `Match score: ${score}%`;
 
 
     return { matchScore: score, matchSummary: summary };
   } catch (err) {
     console.error("❌ AI scoring failed:", err);
-    return { matchScore: 0, matchSummary:
-      "AI scoring could not be completed because the resume or JD content exceeded the supported size limit." };
+    return {
+      matchScore: 0, matchSummary:
+        "AI scoring could not be completed because the resume or JD content exceeded the supported size limit."
+    };
   }
 }
 
@@ -306,6 +308,34 @@ function ProjectQuestionsPreview({ questions }: { questions: ProjectQuestion[] }
   );
 }
 
+// ─── Candidate photo: resize in the browser so the Firestore doc stays small ──
+const PHOTO_MAX_INPUT_BYTES = 5 * 1024 * 1024;           // original file limit (5 MB)
+const PHOTO_MAX_SIDE = 400;                       // longest side after resize (px)
+const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+
+function resizePhoto(file: File): Promise<{ name: string; type: string; data: string }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) { URL.revokeObjectURL(url); reject(new Error('Could not process the photo.')); return; }
+      ctx.fillStyle = '#ffffff';                         // PNG transparency -> white
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      resolve({ name: file.name.replace(/\.[^.]+$/, '') + '.jpg', type: 'image/jpeg', data: dataUrl.split(',')[1] });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('This image could not be read.')); };
+    img.src = url;
+  });
+}
+
 function openOrDownloadResume(
   resumeFile: { name: string; type: string; data: string },
   mode: 'view' | 'download'
@@ -330,11 +360,11 @@ function openOrDownloadResume(
 function ReEvaluationBanner({ candidate }: { candidate: any }) {
   function deriveRejectedStage(c: any): string {
     if ((c.resumeReviewStatus ?? '').toLowerCase() === 'rejected') return 'Resume Review';
-    if ((c.l1Status           ?? '').toLowerCase() === 'rejected') return 'Screening';
-    if ((c.l2Status           ?? '').toLowerCase() === 'rejected') return 'L1 Interview';
-    if ((c.hrStatus           ?? '').toLowerCase() === 'rejected') return 'L2 Interview';
-    if ((c.offerStatus        ?? '').toLowerCase() === 'rejected') return 'HR Round';
-    if ((c.newOfferStatus     ?? '').toLowerCase() === 'rejected') return 'Offer';
+    if ((c.l1Status ?? '').toLowerCase() === 'rejected') return 'Screening';
+    if ((c.l2Status ?? '').toLowerCase() === 'rejected') return 'L1 Interview';
+    if ((c.hrStatus ?? '').toLowerCase() === 'rejected') return 'L2 Interview';
+    if ((c.offerStatus ?? '').toLowerCase() === 'rejected') return 'HR Round';
+    if ((c.newOfferStatus ?? '').toLowerCase() === 'rejected') return 'Offer';
     return c.rejectedStage || 'a previous stage';
   }
 
@@ -366,12 +396,12 @@ function ReEvaluationBanner({ candidate }: { candidate: any }) {
 // ─────────────────────────────────────────────────────────────────────────────
 export default function CandidateEvaluation() {
   const { user, role, name: loggedInName } = useAuth();
-  const [projects, setProjects]             = useState<any[]>([]);
-  const [isLoading, setIsLoading]           = useState(false);
+  const [projects, setProjects] = useState<any[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
   const [isLoadingExtracting, setIsLoadingExtracting] = useState(false);
-  const [errors, setErrors]                 = useState<Record<string, string>>({});
-  const { toast }                           = useToast();
-  const router                              = useRouter();
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const { toast } = useToast();
+  const router = useRouter();
 
 
   // ── NEW: interview mode state ───────────────────────────────────────────────
@@ -379,37 +409,40 @@ export default function CandidateEvaluation() {
 
 
   const [formData, setFormData] = useState({
-    candidateName:        "",
-    candidateEmail:       "",
-    phoneNumber:          "",
-    currentLocation:      "",
-    permanentLocation:    "",
-    experience:           "",
+    candidateName: "",
+    candidateEmail: "",
+    phoneNumber: "",
+    currentLocation: "",
+    permanentLocation: "",
+    experience: "",
     candidateDesignation: "",
-    currentCtc:           "",
-    expectedCtc:          "",
-    projectId:            "",
-    role:                 "",
-    location:             "",
-    noticePeriod:         "",
-    isComfortableOnsite:  "",
-    comments:             "",
-    resumeFile:           null as { name: string; type: string; data: string } | null,
+    currentCtc: "",
+    expectedCtc: "",
+    projectId: "",
+    role: "",
+    location: "",
+    noticePeriod: "",
+    isComfortableOnsite: "",
+    comments: "",
+    reportingManagerName: "",
+    reportingManagerEmail: "",
+    resumeFile: null as { name: string; type: string; data: string } | null,
+    candidatePhoto: null as { name: string; type: string; data: string } | null,  // optional
   });
 
 
   // ── RE-EVAL EXTENSION: detect ?reEvaluate=<candidateId> query param ─────────
-  const searchParams                                = useSearchParams();
-  const reEvalCandidateId                           = searchParams.get("reEvaluate");
-  const isReEvaluation                              = !!reEvalCandidateId;
+  const searchParams = useSearchParams();
+  const reEvalCandidateId = searchParams.get("reEvaluate");
+  const isReEvaluation = !!reEvalCandidateId;
 
-   // ── EDIT PROFILE EXTENSION: detect ?editProfile=<candidateId> query param ───
-   const editProfileCandidateId                      = searchParams.get("editProfile");
-   const isEditProfile                               = !!editProfileCandidateId;
+  // ── EDIT PROFILE EXTENSION: detect ?editProfile=<candidateId> query param ───
+  const editProfileCandidateId = searchParams.get("editProfile");
+  const isEditProfile = !!editProfileCandidateId;
 
-  const [reEvalCandidate,   setReEvalCandidate]     = useState<any>(null);
-  const [reEvalLoading,     setReEvalLoading]       = useState(isReEvaluation);
-  const [reEvalNotFound,    setReEvalNotFound]      = useState(false);
+  const [reEvalCandidate, setReEvalCandidate] = useState<any>(null);
+  const [reEvalLoading, setReEvalLoading] = useState(isReEvaluation);
+  const [reEvalNotFound, setReEvalNotFound] = useState(false);
   // ── FIX: moved up here (was previously declared just above the
   //     `reEvalNotFound` early-return block, i.e. AFTER a conditional
   //     `return` in this component). Because `reEvalLoading` starts `true`
@@ -438,26 +471,29 @@ export default function CandidateEvaluation() {
             : ''
         );
         setFormData({
-          candidateName:        data.candidateName        ?? "",
-          candidateEmail:       data.candidateEmail       ?? "",
-          phoneNumber:          data.phoneNumber          ?? "",
-          currentLocation:      data.currentLocation      ?? "",
-          permanentLocation:    data.permanentLocation    ?? "",
-          experience:           String(data.experience    ?? ""),
+          candidateName: data.candidateName ?? "",
+          candidateEmail: data.candidateEmail ?? "",
+          phoneNumber: data.phoneNumber ?? "",
+          currentLocation: data.currentLocation ?? "",
+          permanentLocation: data.permanentLocation ?? "",
+          experience: String(data.experience ?? ""),
           candidateDesignation: data.candidateDesignation ?? "",
-          currentCtc:           String(data.currentCtc   ?? ""),
-          expectedCtc:          String(data.expectedCtc  ?? ""),
-          projectId:            data.jobRequisitionId     ?? data.projectId ?? "",
-          role:                 data.role                 ?? "",
-          location:             data.projectLocation      ?? data.location  ?? "",
-          noticePeriod:         data.noticePeriod         ?? "",
-          isComfortableOnsite:  data.isComfortableOnsite  ?? "",
-          comments:             data.comments             ?? "",
+          currentCtc: String(data.currentCtc ?? ""),
+          expectedCtc: String(data.expectedCtc ?? ""),
+          projectId: data.jobRequisitionId ?? data.projectId ?? "",
+          role: data.role ?? "",
+          location: data.projectLocation ?? data.location ?? "",
+          noticePeriod: data.noticePeriod ?? "",
+          isComfortableOnsite: data.isComfortableOnsite ?? "",
+          comments: data.comments ?? "",
+          reportingManagerName: data.reportingManagerName ?? "",
+          reportingManagerEmail: data.reportingManagerEmail ?? "",
           resumeFile: data.resumeFile
-  ? data.resumeFile
-  : data.resumeData
-    ? { name: data.resumeName ?? "resume", type: data.resumeType ?? "application/pdf", data: data.resumeData }
-    : null,
+            ? data.resumeFile
+            : data.resumeData
+              ? { name: data.resumeName ?? "resume", type: data.resumeType ?? "application/pdf", data: data.resumeData }
+              : null,
+          candidatePhoto: data.candidatePhoto ?? null,
         });
 
         if (reEvalCandidateId) {
@@ -477,9 +513,9 @@ export default function CandidateEvaluation() {
         setReEvalLoading(false);
       }
     })();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reEvalCandidateId, editProfileCandidateId]);
-   
+
   // ── Fetch projects ──────────────────────────────────────────────────────────
   useEffect(() => {
     if (!role || !user) { setProjects([]); return; }
@@ -520,8 +556,8 @@ export default function CandidateEvaluation() {
         setFormData(prev => ({
           ...prev,
           projectId: value,
-          role:      (project.roles || []).join(", ") || project.jobRole || "",
-          location:  (project.locations || []).join(", ") || project.location || "",
+          role: (project.roles || []).join(", ") || project.jobRole || "",
+          location: (project.locations || []).join(", ") || project.location || "",
         }));
       } else {
         setFormData(prev => ({ ...prev, projectId: value === "none" ? "none" : "", role: "", location: "" }));
@@ -566,7 +602,7 @@ export default function CandidateEvaluation() {
 
     setErrors(prev => ({ ...prev, resumeFile: "" }));
     setIsLoadingExtracting(true);
-    setExistingResumeUploadedAt(''); 
+    setExistingResumeUploadedAt('');
 
     setFormData(prev => ({
       ...prev,
@@ -590,17 +626,17 @@ export default function CandidateEvaluation() {
 
         setFormData(prev => ({
           ...prev,
-          candidateName:        prev.candidateName        || extracted.candidateName        || "",
-          candidateEmail:       prev.candidateEmail       || extracted.candidateEmail       || "",
-          phoneNumber:          prev.phoneNumber          || extracted.phoneNumber          || "",
-          currentLocation:      prev.currentLocation      || extracted.currentLocation      || "",
-          permanentLocation:    prev.permanentLocation    || extracted.permanentLocation    || "",
+          candidateName: prev.candidateName || extracted.candidateName || "",
+          candidateEmail: prev.candidateEmail || extracted.candidateEmail || "",
+          phoneNumber: prev.phoneNumber || extracted.phoneNumber || "",
+          currentLocation: prev.currentLocation || extracted.currentLocation || "",
+          permanentLocation: prev.permanentLocation || extracted.permanentLocation || "",
           candidateDesignation: prev.candidateDesignation || extracted.candidateDesignation || "",
-          experience:           prev.experience           || String(extracted.experience ?? ""),
-          currentCtc:           prev.currentCtc           || extracted.currentCtc           || "",
-          expectedCtc:          prev.expectedCtc          || extracted.expectedCtc          || "",
-          noticePeriod:         prev.noticePeriod         || extracted.noticePeriod         || "",
-          isComfortableOnsite:  prev.isComfortableOnsite  || extracted.isComfortableOnsite  || "",
+          experience: prev.experience || String(extracted.experience ?? ""),
+          currentCtc: prev.currentCtc || extracted.currentCtc || "",
+          expectedCtc: prev.expectedCtc || extracted.expectedCtc || "",
+          noticePeriod: prev.noticePeriod || extracted.noticePeriod || "",
+          isComfortableOnsite: prev.isComfortableOnsite || extracted.isComfortableOnsite || "",
         }));
 
         toast({ title: "Resume Parsed", description: "Details auto-filled from resume." });
@@ -615,23 +651,53 @@ export default function CandidateEvaluation() {
   };
 
 
+  // ── Candidate photo (optional) ─────────────────────────────────────────────
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';                                   // allow picking the same file again
+    if (!file) return;
+    if (!PHOTO_TYPES.includes(file.type)) {
+      setErrors(prev => ({ ...prev, candidatePhoto: 'Only JPG, PNG or WEBP images are allowed.' }));
+      return;
+    }
+    if (file.size > PHOTO_MAX_INPUT_BYTES) {
+      setErrors(prev => ({ ...prev, candidatePhoto: `Image too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Maximum allowed size is 5 MB.` }));
+      return;
+    }
+    try {
+      const photo = await resizePhoto(file);
+      setFormData(prev => ({ ...prev, candidatePhoto: photo }));
+      setErrors(prev => ({ ...prev, candidatePhoto: '' }));
+    } catch (err: any) {
+      setErrors(prev => ({ ...prev, candidatePhoto: err?.message || 'Could not process the photo.' }));
+    }
+  };
+
+  const removePhoto = () => {
+    setFormData(prev => ({ ...prev, candidatePhoto: null }));
+    setErrors(prev => ({ ...prev, candidatePhoto: '' }));
+  };
+
   // ── Validation ────────────────────────────────────────────────────────────
   const validateForm = () => {
     const e: Record<string, string> = {};
-    if (!formData.candidateName.trim())        e.candidateName        = "Candidate name is required.";
+    if (!formData.candidateName.trim()) e.candidateName = "Candidate name is required.";
     if (!formData.candidateEmail.trim() || !emailRegex.test(formData.candidateEmail))
-                                               e.candidateEmail       = "A valid email is required.";
+      e.candidateEmail = "A valid email is required.";
     if (!formData.phoneNumber.trim() || !phoneRegex.test(formData.phoneNumber))
-                                               e.phoneNumber          = "A valid 10-digit Indian phone number is required.";
-    if (!formData.currentLocation.trim())   e.currentLocation   = "Current location is required.";
+      e.phoneNumber = "A valid 10-digit Indian phone number is required.";
+    if (!formData.currentLocation.trim()) e.currentLocation = "Current location is required.";
     if (!formData.permanentLocation.trim()) e.permanentLocation = "Permanent location is required.";
-    if (!formData.experience)                  e.experience           = "Experience is required.";
+    if (!formData.experience) e.experience = "Experience is required.";
     if (!formData.candidateDesignation.trim()) e.candidateDesignation = "Candidate designation is required.";
-    if (!formData.currentCtc)                  e.currentCtc           = "Current CTC is required.";
-    if (!formData.expectedCtc)                 e.expectedCtc          = "Expected CTC is required.";
-    if (!formData.noticePeriod)                e.noticePeriod         = "Notice period is required.";
-    if (!formData.isComfortableOnsite)         e.isComfortableOnsite  = "This field is required.";
-    if (!formData.resumeFile)                  e.resumeFile           = "Resume is mandatory.";
+    if (!formData.currentCtc) e.currentCtc = "Current CTC is required.";
+    if (!formData.expectedCtc) e.expectedCtc = "Expected CTC is required.";
+    if (!formData.noticePeriod) e.noticePeriod = "Notice period is required.";
+    if (!formData.isComfortableOnsite) e.isComfortableOnsite = "This field is required.";
+    if (!formData.resumeFile) e.resumeFile = "Resume is mandatory.";
+    if (!formData.reportingManagerName.trim()) e.reportingManagerName = "Reporting manager name is required.";
+    if (!formData.reportingManagerEmail.trim() || !emailRegex.test(formData.reportingManagerEmail.trim()))
+      e.reportingManagerEmail = "A valid reporting manager email is required.";
     return e;
   };
 
@@ -653,29 +719,32 @@ export default function CandidateEvaluation() {
         // ── FIX: read authoritative current state from DB (not stale UI state) ──
         const freshSnap = await getDoc(doc(db, "candidates", editProfileCandidateId));
         const freshData: any = freshSnap.exists() ? freshSnap.data() : {};
-    
+
         const previousProjectId: string = freshData.jobRequisitionId || freshData.projectId || "";
         const isProjectCleared = !formData.projectId || formData.projectId === "none";
         const newProjectId = isProjectCleared ? "" : formData.projectId;
-    
+
         const selectedProjectForUpdate = !isProjectCleared
           ? projects.find(p => p.id === formData.projectId) || null
           : null;
-    
+
         // ── FIX: persist Client Project selection ────────────────────────────────
         const updateFields: any = {
-          candidateName:        formData.candidateName,
-          candidateEmail:       formData.candidateEmail.trim().toLowerCase(),
-          phoneNumber:          formData.phoneNumber,
-          currentLocation:      formData.currentLocation,
-          permanentLocation:    formData.permanentLocation,
-          experience:           formData.experience,
+          candidateName: formData.candidateName,
+          candidateEmail: formData.candidateEmail.trim().toLowerCase(),
+          phoneNumber: formData.phoneNumber,
+          currentLocation: formData.currentLocation,
+          permanentLocation: formData.permanentLocation,
+          experience: formData.experience,
           candidateDesignation: formData.candidateDesignation,
-          currentCtc:           formData.currentCtc,
-          expectedCtc:          formData.expectedCtc,
-          noticePeriod:         formData.noticePeriod,
-          isComfortableOnsite:  formData.isComfortableOnsite,
-          lastUpdated:          serverTimestamp(),
+          currentCtc: formData.currentCtc,
+          expectedCtc: formData.expectedCtc,
+          noticePeriod: formData.noticePeriod,
+          isComfortableOnsite: formData.isComfortableOnsite,
+          reportingManagerName: formData.reportingManagerName.trim(),
+          reportingManagerEmail: formData.reportingManagerEmail.trim().toLowerCase(),
+          candidatePhoto: formData.candidatePhoto ?? null,
+          lastUpdated: serverTimestamp(),
           jobRequisitionId: isProjectCleared ? null : newProjectId,
           projectName: isProjectCleared
             ? "—"
@@ -684,19 +753,19 @@ export default function CandidateEvaluation() {
         if (formData.resumeFile?.data) {
           updateFields.resumeFile = formData.resumeFile;
         }
-    
+
         // ── FIX: strict, backend-verified trigger for AI re-score ───────────────
         // Genuine stage check: l1Status === 'Locked' means the candidate has not
         // left Resume Review yet (it flips away only when Resume Review is Accepted).
         const isGenuinelyInResumeReview = freshData.l1Status === 'Locked';
         const wasProjectPreviouslyEmpty = !previousProjectId;
-        const isNewProjectNowSelected   = !isProjectCleared && !!selectedProjectForUpdate;
-    
+        const isNewProjectNowSelected = !isProjectCleared && !!selectedProjectForUpdate;
+
         const shouldRecalculateAiScore =
           isGenuinelyInResumeReview &&
           wasProjectPreviouslyEmpty &&
           isNewProjectNowSelected;
-    
+
         if (shouldRecalculateAiScore) {
           // Reuses the EXISTING AI scoring function/algorithm — unchanged.
           const { matchScore, matchSummary } = await computeMatchScore(
@@ -706,26 +775,26 @@ export default function CandidateEvaluation() {
             role,
             toast
           );
-          updateFields.matchScore   = matchScore;
+          updateFields.matchScore = matchScore;
           updateFields.matchSummary = matchSummary;
-          updateFields.aiScore      = matchScore;
+          updateFields.aiScore = matchScore;
         }
-    
+
         await updateDoc(doc(db, "candidates", editProfileCandidateId), updateFields);
-    
+
         await addDoc(collection(db, "candidate_history"), {
           candidateId: editProfileCandidateId,
           event: "Professional Background Updated",
           stage: "Professional Background",
-          performedByUid:   user?.uid    || '',
-          performedByName:  loggedInName || '',
-          performedByEmail: user?.email  || '',
+          performedByUid: user?.uid || '',
+          performedByName: loggedInName || '',
+          performedByEmail: user?.email || '',
           timestamp: serverTimestamp(),
           note: shouldRecalculateAiScore
             ? `Client Project assigned (${selectedProjectForUpdate?.projectName || newProjectId}) and AI Resume Score recalculated by ${loggedInName || user?.email}.`
             : `Missing professional background fields completed by ${loggedInName || user?.email}.`,
         });
-    
+
         toast({
           title: shouldRecalculateAiScore ? "✅ Professional Background Updated — AI Score Recalculated" : "✅ Professional Background Updated",
         });
@@ -773,7 +842,7 @@ export default function CandidateEvaluation() {
           role,
           toast
         );
-        matchScore   = result.matchScore;
+        matchScore = result.matchScore;
         matchSummary = result.matchSummary;
         toast({ title: "✅ AI Scoring Complete", description: `Match score: ${matchScore}%` });
       } else {
@@ -790,7 +859,7 @@ export default function CandidateEvaluation() {
       const isManualWithProject = interviewMode === "manual" && !!selectedProject && matchScore >= 80;
 
       let l1Token = '';
-      let l1Url   = '';
+      let l1Url = '';
 
 
       // ✅ CHANGED — was only inside autoAdvance, now also covers manual mode
@@ -798,77 +867,112 @@ export default function CandidateEvaluation() {
         l1Token = globalThis.crypto.randomUUID();
         // const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://smart-hire-six.vercel.app';
         const baseUrl = getBaseUrl();
-        l1Url   = `${baseUrl}/interview/${l1Token}`;
+        l1Url = `${baseUrl}/interview/${l1Token}`;
       }
 
+
+      // Copy of the AI Screening Round email for the HR and the reporting manager
+      const notifyHrAndManager = async (send: (p: any) => Promise<any>, candId: string) => {
+        const recipients = Array.from(new Set(
+          [user?.email || '', formData.reportingManagerEmail.trim()]
+            .map(e => e.toLowerCase())
+            .filter(e => e.includes('@') && e !== formData.candidateEmail.trim().toLowerCase())
+        ));
+        for (const to of recipients) {
+          try {
+            await send({
+              candidateName: formData.candidateName,
+              candidateEmail: to,
+              jobRole: formData.candidateDesignation,
+              experience: String(formData.experience || ''),
+              location: formData.currentLocation || '',
+              interviewerName: loggedInName || '',
+              interviewerEmail: user?.email || '',
+              interviewDate: new Date().toISOString().split('T')[0],
+              interviewTime: 'Anytime within 48 hours',
+              schedulingNotes: 'The AI interview link has been sent to the candidate. The link is valid for 48 hours.',
+              interviewFeedback: '',
+              stage: 'AI Screening Round',
+              senderRole: 'hr',
+              emailType: 'interview_scheduled',
+              candidateId: candId,
+              threadMessageId: '',
+            });
+          } catch (err) {
+            console.error('HR / manager notification failed for', to, err);
+          }
+        }
+      };
 
       const { projectId, ...rest } = formData;
 
 
       const candidateData: any = {
         ...rest,
-        candidateEmail:       emailLower,
+        candidateEmail: emailLower,
+        reportingManagerName: formData.reportingManagerName.trim(),
+        reportingManagerEmail: formData.reportingManagerEmail.trim().toLowerCase(),
         candidateDesignation: formData.candidateDesignation.trim() || "N/A",
         matchScore,
         matchSummary,
-        aiScore:              matchScore,
+        aiScore: matchScore,
         interviewMode,
-        projectName:          selectedProject?.projectName || "—",
-        projectQuestions:     selectedProject?.questions || [],
-        projectLocation:      selectedProject?.location || (selectedProject?.locations || []).join(", ") || formData.location || "—",
-        createdDate:          serverTimestamp(),
-        createdBy:            user?.uid,
-        createdByEmail:       user?.email || '',
-        createdByRole:        role,
+        projectName: selectedProject?.projectName || "—",
+        projectQuestions: selectedProject?.questions || [],
+        projectLocation: selectedProject?.location || (selectedProject?.locations || []).join(", ") || formData.location || "—",
+        createdDate: serverTimestamp(),
+        createdBy: user?.uid,
+        createdByEmail: user?.email || '',
+        createdByRole: role,
 
 
         // ✅ CHANGED — manual mode gets Scheduled too, not Locked
         resumeReviewStatus: (autoAdvance || isManualWithProject) ? "Accepted" : "Pending",
-        l1Status:           autoAdvance
-                              ? "Scheduled"
-                              : isManualWithProject
-                                ? "Scheduled"
-                                : "Locked",
-        l2Status:           "Locked",
-        hrStatus:           "Locked",
-        offerStatus:        "Locked",
-        finalStatus:        "In Progress",
-        status:             "Submitted",
+        l1Status: autoAdvance
+          ? "Scheduled"
+          : isManualWithProject
+            ? "Scheduled"
+            : "Locked",
+        l2Status: "Locked",
+        hrStatus: "Locked",
+        offerStatus: "Locked",
+        finalStatus: "In Progress",
+        status: "Submitted",
 
 
         // ✅ CHANGED — autoAdvance fields (same as before)
         ...(autoAdvance && {
-          l1InterviewType:       'ai',
-          l1ScheduledDate:       new Date().toISOString().split('T')[0],
-          l1AIInterviewToken:    l1Token,
-          l1AIInterviewUrl:      l1Url,
-          l1InterviewerName:     loggedInName || user?.displayName || '',
-          l1InterviewerEmail:    user?.email  || '',
-          resumeReviewedByEmail: user?.email  || '',
-          resumeReviewedByName:  loggedInName || user?.displayName || '',
-          resumeFeedback:        `Auto-advanced: AI match score ${matchScore}% ≥ 80%`,
+          l1InterviewType: 'ai',
+          l1ScheduledDate: new Date().toISOString().split('T')[0],
+          l1AIInterviewToken: l1Token,
+          l1AIInterviewUrl: l1Url,
+          l1InterviewerName: loggedInName || user?.displayName || '',
+          l1InterviewerEmail: user?.email || '',
+          resumeReviewedByEmail: user?.email || '',
+          resumeReviewedByName: loggedInName || user?.displayName || '',
+          resumeFeedback: `Auto-advanced: AI match score ${matchScore}% ≥ 80%`,
         }),
 
 
         // ✅ NEW — manual mode fields stored on candidate doc
         ...(isManualWithProject && {
-          l1InterviewType:       'manual',
-          l1ScheduledDate:       new Date().toISOString().split('T')[0],
-          l1AIInterviewToken:    l1Token,
-          l1AIInterviewUrl:      l1Url,
-          l1AIInterviewSentAt:   new Date(),
-          l1InterviewerName:     loggedInName || user?.displayName || '',
-          l1InterviewerEmail:    user?.email  || '',
-          resumeReviewedByEmail: user?.email  || '',
-          resumeReviewedByName:  loggedInName || user?.displayName || '',
-          resumeFeedback:        `Auto-accepted: Manual interview mode selected`,
+          l1InterviewType: 'manual',
+          l1ScheduledDate: new Date().toISOString().split('T')[0],
+          l1AIInterviewToken: l1Token,
+          l1AIInterviewUrl: l1Url,
+          l1AIInterviewSentAt: new Date(),
+          l1InterviewerName: loggedInName || user?.displayName || '',
+          l1InterviewerEmail: user?.email || '',
+          resumeReviewedByEmail: user?.email || '',
+          resumeReviewedByName: loggedInName || user?.displayName || '',
+          resumeFeedback: `Auto-accepted: Manual interview mode selected`,
         }),
       };
 
 
       if (role === "agency") {
         candidateData.jobRequisitionId = selectedProject?.id || null;
-        candidateData.agencyName       = loggedInName;
+        candidateData.agencyName = loggedInName;
       } else if (selectedProject) {
         candidateData.jobRequisitionId = selectedProject.id;
       }
@@ -899,17 +1003,17 @@ export default function CandidateEvaluation() {
           ...RESET_INTERVIEW_CYCLE_DATA,
           ...candidateData,
           // Clear rejection metadata
-          rejectedStage:      null,
-          rejectionReason:    null,
-          rejectionDate:      null,
-          rejectedByName:     null,
-          rejectedByEmail:    null,
-          rejectedByUid:      null,
+          rejectedStage: null,
+          rejectionReason: null,
+          rejectionDate: null,
+          rejectedByName: null,
+          rejectedByEmail: null,
+          rejectedByUid: null,
           // Audit fields
-          reEvaluatedAt:      serverTimestamp(),
-          reEvaluatedByUid:   user?.uid    || '',
-          reEvaluatedByName:  loggedInName || '',
-          reEvaluatedByEmail: user?.email  || '',
+          reEvaluatedAt: serverTimestamp(),
+          reEvaluatedByUid: user?.uid || '',
+          reEvaluatedByName: loggedInName || '',
+          reEvaluatedByEmail: user?.email || '',
         };
         await updateDoc(doc(db, "candidates", reEvalCandidateId), reEvalUpdateFields);
         savedCandidateId = reEvalCandidateId;
@@ -941,45 +1045,46 @@ export default function CandidateEvaluation() {
 
 
         await addDoc(collection(db, 'ai_interviews'), {
-          token:           l1Token,
-          candidateId:     savedCandidateId,
-          candidateName:   formData.candidateName,
-          candidateEmail:  emailLower,
-          jobRole:         formData.candidateDesignation,
+          token: l1Token,
+          candidateId: savedCandidateId,
+          candidateName: formData.candidateName,
+          candidateEmail: emailLower,
+          jobRole: formData.candidateDesignation,
           resumeText,
           jobDescription,
-          scheduledByUid:  user?.uid    || '',
+          scheduledByUid: user?.uid || '',
           scheduledByName: loggedInName || '',
-          status:          'pending',
-          createdAt:       serverTimestamp(),
+          status: 'pending',
+          createdAt: serverTimestamp(),
           expiresAt,
-          interviewUrl:    l1Url,
-          interviewMode:      'ai',
-          projectQuestions:   selectedProject?.questions || [],
+          interviewUrl: l1Url,
+          interviewMode: 'ai',
+          projectQuestions: selectedProject?.questions || [],
         });
 
 
         try {
           const { sendInterviewEmail } = await import('@/ai/flows/send-interview-email-flow');
           const emailResult = await sendInterviewEmail({
-            candidateName:     formData.candidateName,
-            candidateEmail:    emailLower,
-            jobRole:           formData.candidateDesignation,
-            experience:        String(formData.experience || ''),
-            location:          formData.currentLocation || '',
-            interviewerName:   loggedInName || '',
-            interviewerEmail:  user?.email  || '',
-            interviewDate:     new Date().toISOString().split('T')[0],
-            interviewTime:     '',
-            schedulingNotes:   `Your AI interview link: ${l1Url}\n\nPlease complete within 48 hours.`,
+            candidateName: formData.candidateName,
+            candidateEmail: emailLower,
+            jobRole: formData.candidateDesignation,
+            experience: String(formData.experience || ''),
+            location: formData.currentLocation || '',
+            interviewerName: loggedInName || '',
+            interviewerEmail: user?.email || '',
+            interviewDate: new Date().toISOString().split('T')[0],
+            interviewTime: 'Anytime within 48 hours',
+            schedulingNotes: `Your AI interview link: ${l1Url}\n\nPlease complete within 48 hours.`,
             interviewFeedback: '',
-            stage:             'L1 Interview',
-            senderRole:        'hr',
-            emailType:         'interview_scheduled',
-            candidateId:       savedCandidateId,
-            threadMessageId:   '',
-            interviewLink:     l1Url,
+            stage: 'AI Screening Round',
+            senderRole: 'hr',
+            emailType: 'interview_scheduled',
+            candidateId: savedCandidateId,
+            threadMessageId: '',
+            interviewLink: l1Url,
           });
+          await notifyHrAndManager(sendInterviewEmail, savedCandidateId);
           if (!emailResult.success) {
             toast({
               variant: "destructive",
@@ -998,7 +1103,7 @@ export default function CandidateEvaluation() {
 
 
         toast({
-          title:       "🚀 Auto-Advanced to L1!",
+          title: "🚀 Auto-Advanced to L1!",
           description: `Score ${matchScore}% ≥ 80% — AI interview link sent to ${formData.candidateName}.`,
         });
       }
@@ -1024,20 +1129,20 @@ export default function CandidateEvaluation() {
 
 
         await addDoc(collection(db, 'ai_interviews'), {
-          token:            l1Token,
-          candidateId:      savedCandidateId,
-          candidateName:    formData.candidateName,
-          candidateEmail:   emailLower,
-          jobRole:          formData.candidateDesignation,
+          token: l1Token,
+          candidateId: savedCandidateId,
+          candidateName: formData.candidateName,
+          candidateEmail: emailLower,
+          jobRole: formData.candidateDesignation,
           resumeText,
           jobDescription,
-          scheduledByUid:   user?.uid    || '',
-          scheduledByName:  loggedInName || '',
-          status:           'pending',
-          createdAt:        serverTimestamp(),
+          scheduledByUid: user?.uid || '',
+          scheduledByName: loggedInName || '',
+          status: 'pending',
+          createdAt: serverTimestamp(),
           expiresAt,
-          interviewUrl:     l1Url,
-          interviewMode:    'manual',
+          interviewUrl: l1Url,
+          interviewMode: 'manual',
           projectQuestions: selectedProject?.questions || [],
         });
 
@@ -1045,24 +1150,25 @@ export default function CandidateEvaluation() {
         try {
           const { sendInterviewEmail } = await import('@/ai/flows/send-interview-email-flow');
           const emailResult = await sendInterviewEmail({
-            candidateName:     formData.candidateName,
-            candidateEmail:    emailLower,
-            jobRole:           formData.candidateDesignation,
-            experience:        String(formData.experience || ''),
-            location:          formData.currentLocation || '',
-            interviewerName:   loggedInName || '',
-            interviewerEmail:  user?.email  || '',
-            interviewDate:     new Date().toISOString().split('T')[0],
-            interviewTime:     '',
-            schedulingNotes:   `Your AI interview link: ${l1Url}\n\nPlease complete within 48 hours.`,
+            candidateName: formData.candidateName,
+            candidateEmail: emailLower,
+            jobRole: formData.candidateDesignation,
+            experience: String(formData.experience || ''),
+            location: formData.currentLocation || '',
+            interviewerName: loggedInName || '',
+            interviewerEmail: user?.email || '',
+            interviewDate: new Date().toISOString().split('T')[0],
+            interviewTime: 'Anytime within 48 hours',
+            schedulingNotes: `Your AI interview link: ${l1Url}\n\nPlease complete within 48 hours.`,
             interviewFeedback: '',
-            stage:             'L1 Interview',
-            senderRole:        'hr',
-            emailType:         'interview_scheduled',
-            candidateId:       savedCandidateId,
-            threadMessageId:   '',
-            interviewLink:     l1Url,
+            stage: 'AI Screening Round',
+            senderRole: 'hr',
+            emailType: 'interview_scheduled',
+            candidateId: savedCandidateId,
+            threadMessageId: '',
+            interviewLink: l1Url,
           });
+          await notifyHrAndManager(sendInterviewEmail, savedCandidateId);
           if (!emailResult.success) {
             toast({
               variant: "destructive",
@@ -1081,7 +1187,7 @@ export default function CandidateEvaluation() {
 
 
         toast({
-          title:       "✅ Candidate Submitted (Manual Interview)",
+          title: "✅ Candidate Submitted (Manual Interview)",
           description: `Interview link sent to ${formData.candidateName}.`,
         });
       }
@@ -1110,39 +1216,39 @@ export default function CandidateEvaluation() {
         // ── RE-EVAL EXTENSION: record re-submission event ─────────────────────
         ...(isReEvaluation
           ? {
-              event:            "Re-Evaluation Submitted",
-              previousStatus:   "Rejected",
-              newStatus:        "In Progress",
-              stage:            "Sourcing",
-              performedByUid:   user?.uid    || '',
-              performedByName:  loggedInName || '',
-              performedByEmail: user?.email  || '',
-              timestamp:        serverTimestamp(),
-              note: `Candidate re-evaluated and returned to active pipeline by ${loggedInName || user?.email}.`,
-            }
+            event: "Re-Evaluation Submitted",
+            previousStatus: "Rejected",
+            newStatus: "In Progress",
+            stage: "Sourcing",
+            performedByUid: user?.uid || '',
+            performedByName: loggedInName || '',
+            performedByEmail: user?.email || '',
+            timestamp: serverTimestamp(),
+            note: `Candidate re-evaluated and returned to active pipeline by ${loggedInName || user?.email}.`,
+          }
           : {
-              // ── ORIGINAL PATH: unchanged history write ──────────────────────
-              ...candidateData,
-            }
+            // ── ORIGINAL PATH: unchanged history write ──────────────────────
+            ...candidateData,
+          }
         ),
       });
 
 
       if (user && loggedInName && role) {
         await logActivity({
-          userId:     user.uid,
-          userName:   loggedInName,
-          userRole:   role,
-          action:     isReEvaluation
+          userId: user.uid,
+          userName: loggedInName,
+          userRole: role,
+          action: isReEvaluation
             ? "Re-Evaluation Submitted"
             : autoAdvance
               ? "Candidate Auto-Advanced to L1"
               : interviewMode === "manual"
                 ? "Candidate Uploaded (Manual Interview)"
                 : "Candidate Uploaded",
-          stage:      autoAdvance ? "L1 Interview" : "Sourcing",
+          stage: autoAdvance ? "L1 Interview" : "Sourcing",
           targetType: "Candidate",
-          targetId:   savedCandidateId,
+          targetId: savedCandidateId,
           targetName: candidateData.candidateName,
         });
       }
@@ -1159,9 +1265,9 @@ export default function CandidateEvaluation() {
 
 
   // ── Derived values ────────────────────────────────────────────────────────
-  const isAgency          = role === "agency";
-  const selectedProject   = projects.find(p => p.id === formData.projectId);
-  const projectSelected   = !!selectedProject;
+  const isAgency = role === "agency";
+  const selectedProject = projects.find(p => p.id === formData.projectId);
+  const projectSelected = !!selectedProject;
 
 
   const shouldShowFields =
@@ -1174,9 +1280,9 @@ export default function CandidateEvaluation() {
   const projectQuestions: ProjectQuestion[] = (() => {
     if (!selectedProject?.questions) return [];
     return (selectedProject.questions as any[]).map((q: any) => ({
-      type:         q.type ?? "theory",
-      text:         q.text ?? "",
-      languages:    q.languages,
+      type: q.type ?? "theory",
+      text: q.text ?? "",
+      languages: q.languages,
       timerMinutes: q.timerMinutes,
     }));
   })();
@@ -1219,11 +1325,11 @@ export default function CandidateEvaluation() {
             {/* ── RE-EVAL EXTENSION: swap icon + title in re-evaluation mode ── */}
             {isReEvaluation
               ? <RotateCcw className="w-6 h-6 text-blue-600" />
-              : <UserPlus  className="w-6 h-6 text-primary"  />
+              : <UserPlus className="w-6 h-6 text-primary" />
             }
             <CardTitle className="text-2xl font-bold">
-  {isReEvaluation ? "Re-Evaluate Candidate" : isEditProfile ? "Complete Professional Background" : "New Candidate Profile"}
-</CardTitle>
+              {isReEvaluation ? "Re-Evaluate Candidate" : isEditProfile ? "Complete Professional Background" : "New Candidate Profile"}
+            </CardTitle>
           </div>
           <CardDescription>
             {isReEvaluation
@@ -1244,8 +1350,8 @@ export default function CandidateEvaluation() {
 
 
             {/* ── Resume Upload ──────────────────────────────────────────── */}
-          {/* ── Resume Upload ──────────────────────────────────────────── */}
-          <div className="space-y-2">
+            {/* ── Resume Upload ──────────────────────────────────────────── */}
+            <div className="space-y-2">
               <Label className="font-bold flex items-center gap-2">
                 Upload Resume <Sparkles className="w-4 h-4 text-primary" />
               </Label>
@@ -1274,8 +1380,8 @@ export default function CandidateEvaluation() {
               <label
                 className={cn(
                   "flex flex-col items-center justify-center w-full h-40 border-2 border-dashed rounded-lg cursor-pointer transition-colors",
-                  errors.resumeFile    ? "border-red-500" : "",
-                  formData.resumeFile  ? "bg-green-50/50 border-green-200" : "bg-muted/50 border-border hover:bg-muted"
+                  errors.resumeFile ? "border-red-500" : "",
+                  formData.resumeFile ? "bg-green-50/50 border-green-200" : "bg-muted/50 border-border hover:bg-muted"
                 )}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
@@ -1308,6 +1414,47 @@ export default function CandidateEvaluation() {
                 <input type="file" className="hidden" accept=".pdf,.docx" onChange={handleFileChange} disabled={isLoadingExtracting} />
               </label>
               {errors.resumeFile && <p className="text-xs text-red-500">{errors.resumeFile}</p>}
+            </div>
+
+            {/* ── Candidate Photo (optional) ──────────────────────────────── */}
+            <div className="space-y-2">
+              <Label className="font-bold">
+                Candidate Photo
+                <span className="text-muted-foreground font-normal text-xs ml-1">(optional)</span>
+              </Label>
+              <div className="flex items-center gap-4">
+                <div className={cn(
+                  "h-20 w-20 rounded-full border-2 overflow-hidden flex items-center justify-center bg-muted/50 shrink-0",
+                  errors.candidatePhoto ? "border-red-500" : "border-border",
+                )}>
+                  {formData.candidatePhoto?.data
+                    ? <img
+                      src={`data:${formData.candidatePhoto.type};base64,${formData.candidatePhoto.data}`}
+                      alt="Candidate photo"
+                      className="h-full w-full object-cover"
+                    />
+                    : <Camera className="h-7 w-7 text-muted-foreground" />
+                  }
+                </div>
+                <div className="flex flex-col gap-2">
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="outline" asChild>
+                      <label className="cursor-pointer">
+                        <Upload className="h-4 w-4 mr-1" />
+                        {formData.candidatePhoto ? 'Change Photo' : 'Upload Photo'}
+                        <input type="file" className="hidden" accept="image/jpeg,image/png,image/webp" onChange={handlePhotoChange} />
+                      </label>
+                    </Button>
+                    {formData.candidatePhoto && (
+                      <Button type="button" size="sm" variant="ghost" onClick={removePhoto} className="text-red-600 hover:text-red-700 hover:bg-red-50">
+                        <Trash2 className="h-4 w-4 mr-1" /> Remove
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">JPG, PNG or WEBP, up to 5 MB.</p>
+                </div>
+              </div>
+              {errors.candidatePhoto && <p className="text-xs text-red-500">{errors.candidatePhoto}</p>}
             </div>
 
 
@@ -1512,6 +1659,31 @@ export default function CandidateEvaluation() {
               </div>
 
 
+              {/* Reporting Manager (required — receives every candidate update email) */}
+              <div className="space-y-2">
+                <Label className="font-bold">Reporting Manager Name</Label>
+                <Input
+                  value={formData.reportingManagerName}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleInputChange("reportingManagerName", e.target.value)}
+                  placeholder="e.g. Priya Sharma"
+                  className={cn({ "border-red-500": errors.reportingManagerName })}
+                />
+                {errors.reportingManagerName && <p className="text-xs text-red-500">{errors.reportingManagerName}</p>}
+              </div>
+
+              <div className="space-y-2">
+                <Label className="font-bold">Reporting Manager Email</Label>
+                <Input
+                  type="email"
+                  value={formData.reportingManagerEmail}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => handleInputChange("reportingManagerEmail", e.target.value)}
+                  placeholder="manager@company.com"
+                  className={cn({ "border-red-500": errors.reportingManagerEmail })}
+                />
+                {errors.reportingManagerEmail && <p className="text-xs text-red-500">{errors.reportingManagerEmail}</p>}
+              </div>
+
+
               {shouldShowFields && (
                 <>
                   <div className="space-y-2">
@@ -1555,7 +1727,7 @@ export default function CandidateEvaluation() {
                   className="flex items-center gap-6 pt-2"
                 >
                   <div className="flex items-center space-x-2"><RadioGroupItem value="Yes" id="yes" /><Label htmlFor="yes">Yes</Label></div>
-                  <div className="flex items-center space-x-2"><RadioGroupItem value="No"  id="no"  /><Label htmlFor="no">No</Label></div>
+                  <div className="flex items-center space-x-2"><RadioGroupItem value="No" id="no" /><Label htmlFor="no">No</Label></div>
                 </RadioGroup>
                 {errors.isComfortableOnsite && <p className="text-xs text-red-500">{errors.isComfortableOnsite}</p>}
               </div>

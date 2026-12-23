@@ -81,6 +81,35 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+// Internal stage keys → real round names shown in emails.
+// (The AI screening is stored as "L1 Interview", the L1 technical round as
+// "L2 Interview". Callers may pass either the key or the display name.)
+const ROUND_LABEL: Record<string, string> = {
+  'L1 Interview': 'AI Screening Round',
+  'L2 Interview': 'L1 Technical Round',
+  'L2 Manager Round': 'L2 Manager Round',
+  'HR Round': 'HR Round',
+};
+function roundLabel(stage?: string): string {
+  return ROUND_LABEL[stage || ''] || stage || '';
+}
+function isScreeningStage(stage?: string): boolean {
+  return stage === 'L1 Interview' || stage === 'AI Screening Round' || stage === 'Screening Round';
+}
+
+// "2026-12-18" → "18 Dec 2026" (anything else is returned unchanged)
+function formatDate(value?: string): string {
+  if (!value) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim());
+  if (!m) return value;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
+function roleName(senderRole?: string): string {
+  return senderRole === 'panel' ? 'Panel' : senderRole === 'system' ? 'System' : 'HR';
+}
+
 function buildFromField(senderRole?: string): string {
   const smtpUser = process.env.SMTP_FROM || process.env.SMTP_USER || '';
   let displayName = 'SmartHire';
@@ -119,22 +148,23 @@ function getEmailBody(input: SendInterviewEmailInput): string {
     interviewFeedback,
     emailType,
     senderRole,
-    stage,
     interviewLink,
     l1RescheduleUsed,
     rescheduleToken,
   } = input;
 
+  const rawStage = input.stage || '';
+  const stage = roundLabel(rawStage);       // real round name for display
+
   const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || '').replace(/\/$/, '');
 
 
-  const roleLabel = senderRole === 'hr' ? 'HR' : 'Panel';
+  const roleLabel = roleName(senderRole);
 
 
   const handledBy = `
 Handled by :
-  - Name  : ${interviewerName}
-  ${interviewerEmail ? `- Email : ${interviewerEmail}` : ''}
+  - Name  : ${interviewerName || 'SmartHire'}${interviewerEmail ? `\n  - Email : ${interviewerEmail}` : ''}
   - Role  : ${roleLabel}`;
 
 
@@ -207,7 +237,7 @@ The SmartHire Team`;
         const interviewUrl = urlMatch ? urlMatch[0] : input.schedulingNotes || '';
 
 
-        const isScreeningRound = stage === 'L1 Interview';
+        const isScreeningRound = isScreeningStage(rawStage);
         const rescheduleBlock =
           isScreeningRound && !l1RescheduleUsed && rescheduleToken
             ? `
@@ -251,22 +281,16 @@ The SmartHire Team`;
       }
 
 
-      // Normal interview schedule (L2, HR round)
+      // Internal "round scheduled" update (AI screening sent, L1, L2, HR round)
       return `Hi,
 
 
-    This is to inform you that the ${stage} has been scheduled.
-   
-    Candidate   : ${candidateName}
-    Job Role    : ${jobRole}
-    Date        : ${interviewDate}
-    Time Slot   : ${interviewTime}
-    ${schedulingNotes
-          ? `\nNotes :\n  ${schedulingNotes}\n`
-          : ''}
-Handled by :
-  - Name  : ${interviewerName}
-  - Role  : HR
+This is to inform you that the ${stage} has been scheduled.
+
+Round       : ${stage}
+Candidate   : ${candidateName}
+Job Role    : ${jobRole}${interviewDate ? `\nDate        : ${formatDate(interviewDate)}` : ''}${interviewTime ? `\nTime Slot   : ${interviewTime}` : ''}
+${schedulingNotes ? `\nNotes :\n  ${schedulingNotes}\n` : ''}${handledBy}
 
 
 Best regards,
@@ -620,13 +644,42 @@ function getEmailHtml(input: SendInterviewEmailInput): string | null {
     schedulingNotes?.includes('AI interview link:') ||
     schedulingNotes?.includes('Interview link:');
 
-  if (!isAIInterview) return null;
+  // ── Internal "round scheduled" update for HR / uploader / reporting manager ──
+  if (!isAIInterview) {
+    const round = roundLabel(stage);
+    const row = (k: string, v?: string) => v
+      ? `<tr><td style="padding:6px 12px 6px 0;color:#6B7280;font-size:13px;white-space:nowrap;vertical-align:top;">${k}</td><td style="padding:6px 0;font-size:13px;color:#111827;font-weight:600;">${escapeHtml(v)}</td></tr>`
+      : '';
+    const notes = schedulingNotes
+      ? `<div style="background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;padding:12px 16px;margin:16px 0;font-size:13px;color:#374151;line-height:1.6;"><strong>Notes</strong><br/>${escapeHtml(schedulingNotes).replace(/\n/g, '<br/>')}</div>`
+      : '';
+    return `
+    <div style="font-family:Segoe UI, Arial, sans-serif; color:#111827; max-width:560px;">
+      <p>Hi,</p>
+      <p>This is to inform you that the <strong>${escapeHtml(round)}</strong> has been scheduled.</p>
+      <table style="border-collapse:collapse;margin:12px 0;">
+        ${row('Round', round)}
+        ${row('Candidate', candidateName)}
+        ${row('Job Role', jobRole)}
+        ${row('Date', formatDate(input.interviewDate))}
+        ${row('Time Slot', input.interviewTime)}
+      </table>
+      ${notes}
+      <p style="font-size:13px; color:#6B7280;">
+        Handled by:<br/>
+        - Name: ${escapeHtml(interviewerName || 'SmartHire')}<br/>
+        ${input.interviewerEmail ? `- Email: ${escapeHtml(input.interviewerEmail)}<br/>` : ''}
+        - Role: ${roleName(input.senderRole)}
+      </p>
+      <p>Best regards,<br/>The SmartHire Team</p>
+    </div>`;
+  }
 
   const urlMatch = schedulingNotes?.match(/https?:\/\/[^\s]+/);
   const interviewUrl = urlMatch ? urlMatch[0] : '';
 
   const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || process.env.APP_URL || '').replace(/\/$/, '');
-  const isScreeningRound = stage === 'L1 Interview';
+  const isScreeningRound = isScreeningStage(stage);
   const showReschedule = isScreeningRound && !l1RescheduleUsed && rescheduleToken;
 
   const rescheduleUrl = `${baseUrl}/interview/reschedule/${rescheduleToken}`;

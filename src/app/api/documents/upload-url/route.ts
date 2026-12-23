@@ -5,7 +5,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { b2Client, B2_BUCKET } from '@/lib/b2';
 import { getSessionByToken, sessionState } from '@/lib/documentSession';
 import {
-  DOCUMENT_REQUIREMENTS,
+  requirementForKey,
   MAX_DOC_BYTES,
   ALLOWED_DOC_TYPES,
 } from '@/lib/documentRequirements';
@@ -25,7 +25,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (!DOCUMENT_REQUIREMENTS.some(d => d.key === docKey)) {
+    // Accepts "experience" and, for multi-file documents, "experience__<id>"
+    if (!requirementForKey(docKey)) {
       return NextResponse.json(
         { error: 'Unknown document type.' },
         { status: 400 }
@@ -40,8 +41,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (!Number.isFinite(Number(size)) ||
-        Number(size) <= 0 ||
-        Number(size) > MAX_DOC_BYTES) {
+      Number(size) <= 0 ||
+      Number(size) > MAX_DOC_BYTES) {
       return NextResponse.json(
         { error: 'File must be 5 MB or smaller.' },
         { status: 400 }
