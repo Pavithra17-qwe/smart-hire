@@ -1,3 +1,4 @@
+// src/app/offer-approval/[token]/page.tsx
 'use client';
 // PUBLIC page (opened from the email). Make sure your auth middleware does NOT protect /offer-approval/*.
 import React, { use, useEffect, useState } from 'react';
@@ -6,7 +7,7 @@ import { useSearchParams } from 'next/navigation';
 type Info = {
   candidateName: string; designation: string; approverName: string; approverRole: string;
   myDecision: string | null; overall: string;
-  isCandidate?: boolean; ctc?: string; // only for the candidate's CTC link
+  isCandidate?: boolean; ctc?: string; fixed?: string; variable?: string; otherBenefits?: string; // only for the candidate's CTC link
 };
 
 export default function OfferApprovalPage({ params }: { params: Promise<{ token: string }> }) {
@@ -84,7 +85,10 @@ export default function OfferApprovalPage({ params }: { params: Promise<{ token:
 
       {info.isCandidate && (
         <div style={{ background: '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: 12, fontSize: 14, marginBottom: 16 }}>
-          <strong>Proposed annual CTC:</strong> {info.ctc || '—'}
+          <div><strong>Proposed annual CTC:</strong> {info.ctc || '—'}</div>
+          <div style={{ marginTop: 6 }}><strong>Fixed:</strong> {info.fixed || '—'}</div>
+          <div><strong>Variable:</strong> {info.variable || '—'}</div>
+          <div><strong>Other Benefits:</strong> {info.otherBenefits || '—'}</div>
         </div>
       )}
 

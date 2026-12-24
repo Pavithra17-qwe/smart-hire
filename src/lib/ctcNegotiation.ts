@@ -1,3 +1,4 @@
+// src/lib/ctcNegotiation.ts
 // CTC negotiation rules shared by the offer-approval API routes. Server-only (uses firebase-admin).
 //
 // Data on the candidate doc:
@@ -92,6 +93,15 @@ export function acceptedFields(c: any, acceptedCtc: string): Record<string, any>
       upd[`${f}.variable`] = '';
       if (parseLpa(approved) !== parseLpa(acceptedCtc)) upd[`${f}.avpApprovedCtc`] = approved;
       if (parseLpa(original) !== parseLpa(approved)) upd[`${f}.originalCtc`] = original;
+    }
+  }
+  // The salary split HR sent with the accepted CTC goes to the Business Head email and the offer letter form
+  const sent = oa.candidate;
+  if (sent?.fixed !== undefined) {
+    for (const f of ['offerApproval.form', 'offerApprovalForm']) {
+      upd[`${f}.fixed`] = sent.fixed || '';
+      upd[`${f}.variable`] = sent.variable || '';
+      upd[`${f}.otherBenefits`] = sent.otherBenefits || '';
     }
   }
   return upd;

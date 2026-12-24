@@ -1,16 +1,17 @@
+// src/app/api/offer-approval/send-candidate/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import { adminAuth, adminDb } from '@/lib/firebaseAdmin';
 import { EMAIL_RE, newApprovalToken, sendCandidateCtcEmail } from '@/lib/offerApprovalEmail';
-import { formatLpa, parseLpa } from '@/lib/offerCtc';
-import { approvedCtcOf } from '@/lib/ctcNegotiation';
+import { formatLpa, parseLpa, splitError } from '@/lib/offerCtc';
+import { approvedCtcOf, text, tidyCtc } from '@/lib/ctcNegotiation';
 import { serverErrorResponse } from '@/lib/serverError';
 
 export const runtime = 'nodejs';
 
 /*
  * Step 2 of the sequential approval: after the AVP approves, HR sends the proposed CTC to the candidate.
- * POST { candidateId, proposedCtc, replyTo? }
+ * POST { candidateId, proposedCtc, fixed?, variable?, otherBenefits?, replyTo? }
  * Can be called again until the candidate approves (including after a rejection, with a revised CTC) —
  * the previous candidate link stops working.
  */
@@ -35,11 +36,14 @@ async function handlePost(req: NextRequest) {
     if (userSnap.data()?.role !== 'hr') return NextResponse.json({ error: 'Only HR can send the proposed CTC.' }, { status: 403 });
     const actorName = userSnap.data()?.displayName || userSnap.data()?.name || hrEmail;
 
-    const { candidateId, proposedCtc, replyTo } = await req.json().catch(() => ({} as any));
+    const { candidateId, proposedCtc, fixed, variable, otherBenefits, replyTo } = await req.json().catch(() => ({} as any));
     if (!candidateId) return NextResponse.json({ error: 'Missing candidateId.' }, { status: 400 });
     const lpa = parseLpa(proposedCtc);
     if (lpa === null) return NextResponse.json({ error: 'Enter a valid proposed CTC in LPA, e.g. 12.5.' }, { status: 400 });
     const ctc = formatLpa(lpa);
+    const badSplit = splitError(ctc, fixed, variable);
+    if (badSplit) return NextResponse.json({ error: badSplit }, { status: 400 });
+    const salary = { fixed: tidyCtc(fixed), variable: tidyCtc(variable), otherBenefits: text(otherBenefits, 300) };
 
     const ref = adminDb.collection('candidates').doc(candidateId);
     const token = newApprovalToken();
@@ -73,7 +77,7 @@ async function handlePost(req: NextRequest) {
                 'offerApproval.status': 'Pending',
                 'offerApproval.stage': 'candidate',
                 'offerApproval.candidate': {
-                    name: c.candidateName || '', email: c.candidateEmail.trim(), proposedCtc: ctc,
+                    name: c.candidateName || '', email: c.candidateEmail.trim(), proposedCtc: ctc, ...salary,
                     decision: null, decidedAt: null, reason: '', sentAt: now, sentByEmail: hrEmail, sentByName: actorName,
                 },
                 // The candidate had rejected the previous CTC → reopen
@@ -96,7 +100,7 @@ async function handlePost(req: NextRequest) {
     try {
         await adminDb.collection('candidate_history').add({
             candidateId, stage: 'Offer Approval', action: resend ? 'offer-approval-candidate-resent' : 'offer-approval-candidate-sent',
-            status: 'Sent to Candidate', feedback: `Proposed CTC: ${ctc}`,
+            status: 'Sent to Candidate', feedback: `Proposed CTC: ${ctc} | Fixed: ${salary.fixed || '—'} | Variable: ${salary.variable || '—'} | Other Benefits: ${salary.otherBenefits || '—'}`,
             schedulingNotes: '', scheduledDate: null, timeSlot: null, panelUid: null, panelName: null,
             updatedBy: uid, updatedByName: actorName, updatedByRole: 'hr', updatedAt: Timestamp.now(),
         });
@@ -106,7 +110,7 @@ async function handlePost(req: NextRequest) {
         await sendCandidateCtcEmail({
             candidateName: cand.candidateName || '', candidateEmail: cand.candidateEmail.trim(),
             designation: cand.offerApproval?.form?.designation || cand.candidateDesignation || '',
-            ctc, token, baseUrl, replyTo: replyTo || hrEmail,
+            ctc, ...salary, token, baseUrl, replyTo: replyTo || hrEmail,
         });
         return NextResponse.json({ ok: true });
     } catch (err) {

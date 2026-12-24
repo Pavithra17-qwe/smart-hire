@@ -1,3 +1,4 @@
+// src/lib/offerApprovalEmail.ts
 // Offer-approval request email — shared by /api/offer-approval/send (AVP), /send-candidate (candidate) and /send-bh (Business Head).
 // Server-only (uses nodemailer).
 import nodemailer from 'nodemailer';
@@ -149,9 +150,10 @@ export async function sendApprovalEmail(opts: {
 
 /** Sends the candidate the proposed CTC with personal approve / reject links. Throws if SMTP fails. */
 export async function sendCandidateCtcEmail(opts: {
-  candidateName: string; candidateEmail: string; designation: string; ctc: string; token: string; baseUrl: string; replyTo?: string;
+  candidateName: string; candidateEmail: string; designation: string; ctc: string;
+  fixed?: string; variable?: string; otherBenefits?: string; token: string; baseUrl: string; replyTo?: string;
 }) {
-  const { candidateName, candidateEmail, designation, ctc, token, baseUrl, replyTo } = opts;
+  const { candidateName, candidateEmail, designation, ctc, fixed, variable, otherBenefits, token, baseUrl, replyTo } = opts;
   const company = process.env.COMPANY_NAME || 'QAonCloud'; // same default as /api/offer/send
   const link = (d: 'approve' | 'reject') => `${baseUrl.replace(/\/$/, '')}/offer-approval/${token}?d=${d}`;
   const role = designation ? ` for the position of ${designation}` : '';
@@ -164,7 +166,11 @@ export async function sendCandidateCtcEmail(opts: {
     <div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;color:#111827;max-width:680px">
       <p>Dear ${esc(v(candidateName))},</p>
       <p>${esc(intro)}</p>
-      <p style="background:#F9FAFB;border:1px solid #E5E7EB;border-radius:8px;padding:14px 16px;font-size:16px"><strong>Proposed annual CTC:</strong> ${esc(ctc)}</p>
+      <h3 style="margin:22px 0 8px;font-size:13px;letter-spacing:.06em;color:#0B2A5B;border-bottom:1px solid #E5E7EB;padding-bottom:4px">SALARY DETAILS</h3>
+      <ul style="margin:0 0 18px;padding-left:18px;line-height:1.8">
+        <li><strong>Proposed Offer (CTC):</strong> ${esc(v(ctc))}</li>
+        <li><strong>Fixed:</strong> ${esc(v(fixed))} | <strong>Variable:</strong> ${esc(v(variable))} | <strong>Other Benefits:</strong> ${esc(v(otherBenefits))}</li>
+      </ul>
       <p>Please let us know whether this works for you by selecting one of the options below. If you reject, you will be asked for a reason.</p>
       <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:20px 0 12px">
         <tr>
@@ -178,7 +184,8 @@ export async function sendCandidateCtcEmail(opts: {
       <p style="color:#9CA3AF;font-size:11px">These links are personal to you. Please do not forward this email.</p>
     </div>`;
   const text = [
-    `Dear ${v(candidateName)},`, '', intro, '', `Proposed annual CTC: ${ctc}`, '',
+    `Dear ${v(candidateName)},`, '', intro, '', 'SALARY DETAILS', `* Proposed Offer (CTC): ${v(ctc)}`,
+    `* Fixed: ${v(fixed)} | Variable: ${v(variable)} | Other Benefits: ${v(otherBenefits)}`, '',
     `APPROVE: ${link('approve')}`, `REJECT (please provide a reason): ${link('reject')}`, '',
     note, 'If you have any questions, simply reply to this email.', '', 'Best regards,', 'The SmartHire HR Team',
   ].join('\n');

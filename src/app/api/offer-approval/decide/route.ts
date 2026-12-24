@@ -1,3 +1,4 @@
+// src/app/api/offer-approval/decide/route.ts
 import { NextRequest, NextResponse } from 'next/server';
 import nodemailer from 'nodemailer';
 import { Timestamp } from 'firebase-admin/firestore';
@@ -35,7 +36,10 @@ export async function GET(req: NextRequest) {
     myDecision: oa[t.approver]?.decision || null,
     overall: oa.status,
     // Only the candidate sees the CTC on the page (approvers get it in their email)
-    ...(t.approver === 'candidate' ? { isCandidate: true, ctc: oa.candidate?.proposedCtc || '' } : {}),
+    ...(t.approver === 'candidate' ? {
+      isCandidate: true, ctc: oa.candidate?.proposedCtc || '',
+      fixed: oa.candidate?.fixed || '', variable: oa.candidate?.variable || '', otherBenefits: oa.candidate?.otherBenefits || '',
+    } : {}),
   });
 }
 

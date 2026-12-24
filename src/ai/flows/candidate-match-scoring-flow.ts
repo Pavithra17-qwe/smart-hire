@@ -31,13 +31,13 @@ const CandidateMatchScoringInputSchema = z.object({
   resumeFileDataB64: z.string(),
   resumeFileType: z.string(),
   candidateProfile: z.object({
-    experience:          z.string().optional(),
-    currentCtc:          z.string().optional(),
-    expectedCtc:         z.string().optional(),
-    noticePeriod:        z.string().optional(),
-    currentLocation:     z.string().optional(),
+    experience: z.string().optional(),
+    currentCtc: z.string().optional(),
+    expectedCtc: z.string().optional(),
+    noticePeriod: z.string().optional(),
+    currentLocation: z.string().optional(),
     isComfortableOnsite: z.string().optional(),
-    designation:         z.string().optional(),
+    designation: z.string().optional(),
   }).optional(),
 });
 export type CandidateMatchScoringInput = z.infer<typeof CandidateMatchScoringInputSchema>;
@@ -45,8 +45,48 @@ export type CandidateMatchScoringInput = z.infer<typeof CandidateMatchScoringInp
 const CandidateMatchScoringOutputSchema = z.object({
   matchScore: z.number().min(0).max(100).describe('Match score between 0 and 100'),
   summary: z.string().describe('Detailed explanation of the score'),
+  // true = no score could be calculated (technical problem). matchScore is then 0 but is NOT a result for the candidate.
+  failed: z.boolean().optional(),
 });
 export type CandidateMatchScoringOutput = z.infer<typeof CandidateMatchScoringOutputSchema>;
+
+// ── Reading the AI reply ─────────────────────────────────────────────────────
+// Models sometimes put real line breaks inside a JSON text value, or add text / code fences around the JSON.
+// Both make a normal JSON parser fail, so the reply is cleaned up first. Returns null when it cannot be read.
+function parseScoreReply(reply: string): { matchScore: number; summary: string } | null {
+  const start = reply.indexOf('{');
+  if (start < 0) return null;
+  let json = '';
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (const ch of reply.slice(start)) {
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      // Raw control characters are not allowed inside JSON text
+      json += ch === '\n' ? '\\n' : ch === '\t' ? '\\t' : ch < ' ' ? '' : ch;
+      continue;
+    }
+    json += ch;
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) break; // ignore anything after the object
+  }
+  try {
+    const data = JSON.parse(json);
+    const raw = data?.matchScore;
+    const score = typeof raw === 'string' && raw.trim() ? Number(raw.replace('%', '')) : raw;
+    if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > 100) return null;
+    return { matchScore: score, summary: String(data.summary ?? '').trim() };
+  } catch {
+    return null;
+  }
+}
+
+const MAX_READ_ATTEMPTS = 3;
+const FAILED_SUMMARY = 'The AI score could not be calculated because of a technical problem. This is not a result for the candidate. Please submit the evaluation again, or review the resume manually.';
 
 // ── UPDATED: now handles both DOCX and PDF ──────────────────────────────────
 async function extractText(b64: string, mime: string): Promise<string> {
@@ -125,7 +165,7 @@ const candidateMatchScoringFlow = ai.defineFlow(
     }
 
     // ── Guard ─────────────────────────────────────────────────────────────────
-    const hasJD     = (jdText !== undefined && jdText.length > 10) || !!jdDataUri;
+    const hasJD = (jdText !== undefined && jdText.length > 10) || !!jdDataUri;
     const hasResume = (resumeText !== undefined && resumeText.length > 10) || !!resumeDataUri;
 
     console.log('[Scoring] hasJD:', hasJD, '| hasResume:', hasResume);
@@ -135,6 +175,7 @@ const candidateMatchScoringFlow = ai.defineFlow(
       return {
         matchScore: 0,
         summary: 'No Job Description was found. Please ensure the project has a JD entered as text or uploaded as a file.',
+        failed: true,
       };
     }
 
@@ -143,6 +184,7 @@ const candidateMatchScoringFlow = ai.defineFlow(
       return {
         matchScore: 0,
         summary: 'The resume could not be read. Please re-upload the resume and try again.',
+        failed: true,
       };
     }
 
@@ -150,13 +192,13 @@ const candidateMatchScoringFlow = ai.defineFlow(
     const profile = input.candidateProfile;
     const profileText = profile ? `
 --- CANDIDATE PROFILE (manually entered) ---
-Experience:           ${profile.experience          || 'Not specified'} years
-Current CTC:          ${profile.currentCtc          || 'Not specified'} LPA
-Expected CTC:         ${profile.expectedCtc         || 'Not specified'} LPA
-Notice Period:        ${profile.noticePeriod        || 'Not specified'}
-Current Location:     ${profile.currentLocation     || 'Not specified'}
+Experience:           ${profile.experience || 'Not specified'} years
+Current CTC:          ${profile.currentCtc || 'Not specified'} LPA
+Expected CTC:         ${profile.expectedCtc || 'Not specified'} LPA
+Notice Period:        ${profile.noticePeriod || 'Not specified'}
+Current Location:     ${profile.currentLocation || 'Not specified'}
 Comfortable Onsite:   ${profile.isComfortableOnsite || 'Not specified'}
-Applied Designation:  ${profile.designation         || 'Not specified'}
+Applied Designation:  ${profile.designation || 'Not specified'}
 ` : '';
 
     // ── Build prompt ──────────────────────────────────────────────────────────
@@ -199,6 +241,7 @@ Applied Designation:  ${profile.designation         || 'Not specified'}
     }
     
     No text before or after the JSON. No markdown. No code fences.
+    Write the summary as one line of text, without line breaks or double quotes inside it.
     
     --- JOB DESCRIPTION ---
     `,
@@ -223,42 +266,30 @@ Applied Designation:  ${profile.designation         || 'Not specified'}
       promptParts.push({ text: profileText });
     }
 
-    // ── Call Gemini ───────────────────────────────────────────────────────────
+    // ── Call Groq ─────────────────────────────────────────────────────────────
+    // No output schema here: Genkit would parse the reply itself and throw on a stray line break.
     try {
-      console.log('[Scoring] Calling Groq GPT-OSS 120B...');
+      for (let attempt = 1; attempt <= MAX_READ_ATTEMPTS; attempt++) {
+        console.log(`[Scoring] Calling Groq GPT-OSS 120B (attempt ${attempt})...`);
 
+        const response = await withRetry(() =>
+          ai.generate({
+            model: 'groq/openai/gpt-oss-120b',
+            prompt: promptParts,
+          })
+        );
 
-      const response = await withRetry(() =>
-        ai.generate({
-          model: 'groq/openai/gpt-oss-120b',
-          output: { schema: CandidateMatchScoringOutputSchema },
-          prompt: promptParts,
-        })
-      );
-      
-
-      const output = response.output;
-
-      if (!output) {
-        console.error('[Scoring] Groq returned no output');
-
-        return {
-          matchScore: 0,
-          summary: 'The AI returned an empty response. Please try submitting again.',
-        };
+        const result = parseScoreReply(response.text || '');
+        if (result) {
+          console.log('[Scoring] Score received:', result.matchScore);
+          return result;
+        }
+        console.warn(`[Scoring] Attempt ${attempt}: the reply was not readable JSON (length ${(response.text || '').length})`);
       }
-
-      console.log('[Scoring] Score received:', output.matchScore);
-      return output;
-
     } catch (err: any) {
       console.error('[Scoring] Groq call failed:', err?.message ?? err);
-
-
-      return {
-        matchScore: 0,
-        summary: `AI scoring failed: ${err?.message ?? 'Unknown error'}. Please try again.`,
-      };
     }
+
+    return { matchScore: 0, summary: FAILED_SUMMARY, failed: true };
   }
 );

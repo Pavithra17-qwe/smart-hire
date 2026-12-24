@@ -1,3 +1,4 @@
+// src/components/OfferApprovalProgress.tsx
 'use client';
 // Offer approval timeline shown in the Offer Stage card: AVP → Candidate (proposed CTC, with optional negotiation back to the AVP) → Business Head.
 import React, { useEffect, useState } from 'react';
@@ -5,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import OfferApprovalModal, { type OfferApprovalForm } from '@/components/OfferApprovalModal';
 import CandidateCtcResponse from '@/components/CandidateCtcResponse';
-import { formatLpa, parseLpa } from '@/lib/offerCtc';
+import { formatLpa, parseLpa, splitError } from '@/lib/offerCtc';
 
 type Tone = 'wait' | 'idle' | 'ok' | 'bad';
 const TONES: Record<Tone, { bg: string; color: string }> = {
@@ -60,6 +61,7 @@ const OfferApprovalProgress: React.FC<{ candidate: any; role: string | null; use
   const [ctcOpen, setCtcOpen] = useState(false);
   const [bhOpen, setBhOpen] = useState(false);
   const [ctc, setCtc] = useState('');
+  const [split, setSplit] = useState({ fixed: '', variable: '', otherBenefits: '' });
   const [bhName, setBhName] = useState('');
   const [bhEmail, setBhEmail] = useState('');
   const [busy, setBusy] = useState(false);
@@ -69,7 +71,14 @@ const OfferApprovalProgress: React.FC<{ candidate: any; role: string | null; use
   const startCtc = parseLpa(oa?.approvedCtc || oa?.form?.avpApprovedCtc || oa?.form?.proposedCtc);
   const noOfferSent = !oa?.candidate;
   useEffect(() => {
-    if (noOfferSent) { setCtc(startCtc === null ? '' : String(startCtc)); setCtcOpen(false); setErr(''); }
+    if (noOfferSent) {
+      setCtc(startCtc === null ? '' : String(startCtc)); setCtcOpen(false); setErr('');
+      // The split from the AVP request only fits while the CTC is unchanged
+      const f = oa?.form || {};
+      const same = startCtc !== null && parseLpa(f.proposedCtc) === startCtc;
+      setSplit({ fixed: same ? f.fixed || '' : '', variable: same ? f.variable || '' : '', otherBenefits: f.otherBenefits || '' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noOfferSent, startCtc, oa?.stage]);
 
   if (!oa?.status) return null;
@@ -112,12 +121,15 @@ const OfferApprovalProgress: React.FC<{ candidate: any; role: string | null; use
   const openCtc = () => {
     const start = parseLpa(cand?.proposedCtc) ?? avpCtc;
     setCtc(start === null ? '' : String(start)); setErr(''); setCtcOpen(true);
+    setSplit({ fixed: cand?.fixed || '', variable: cand?.variable || '', otherBenefits: cand?.otherBenefits || '' });
   };
   const sendCtc = () => {
     if (parseLpa(ctc) === null) { setErr('Enter a valid proposed CTC in LPA, e.g. 12.5.'); return; }
     if (aboveAvp) return; // needs a negotiation with the AVP first
+    const badSplit = splitError(ctc, split.fixed, split.variable);
+    if (badSplit) { setErr(badSplit); return; }
     setCtcOpen(true); // keep the form (and any error) visible if the email fails
-    run(async () => { await post('/api/offer-approval/send-candidate', { proposedCtc: ctc }); setCtcOpen(false); });
+    run(async () => { await post('/api/offer-approval/send-candidate', { proposedCtc: ctc, ...split }); setCtcOpen(false); });
   };
 
   const openBh = () => { setBhName(bh?.name || ''); setBhEmail(bh?.email || ''); setErr(''); setBhOpen(true); };
@@ -178,7 +190,7 @@ const OfferApprovalProgress: React.FC<{ candidate: any; role: string | null; use
       </Step>
 
       {/* ── 2. Candidate ── */}
-      <Step n={2} title="Candidate Approval" pill={candPill}>
+      <Step n={2} title="Candidate Confirmation" pill={candPill}>
         {negotiation && !candOk && (
           <div style={{ marginTop: '10px', border: '1px solid #DDD6FE', borderRadius: '10px', padding: '12px', background: '#F8F7FF' }}>
             <p style={{ fontSize: '12px', fontWeight: 700, color: '#4C1D95', margin: '0 0 8px' }}>
@@ -206,7 +218,9 @@ const OfferApprovalProgress: React.FC<{ candidate: any; role: string | null; use
         {cand && (
           <>
             <p style={{ ...small, color: '#374151' }}>{cand.name} · {cand.email}</p>
-            <p style={{ ...small, color: '#374151' }}>Proposed CTC: <strong>{cand.proposedCtc}</strong></p>
+            <p style={{ ...small, color: '#374151', wordBreak: 'break-word' }}>
+              Proposed CTC: <strong>{cand.proposedCtc}</strong> | Fixed: <strong>{cand.fixed || '—'}</strong> | Variable: <strong>{cand.variable || '—'}</strong> | Other Benefits: <strong>{cand.otherBenefits || '—'}</strong>
+            </p>
             <Dates sent={cand.sentAt} who={cand} />
             {cand.recordedByName && <p style={small}>Response recorded by {cand.recordedByName} (HR)</p>}
             <Reason who={cand} />
@@ -214,17 +228,26 @@ const OfferApprovalProgress: React.FC<{ candidate: any; role: string | null; use
         )}
         {showCtcForm && (
           <div style={panel}>
-            <div>
-              <p style={label}>Proposed CTC (LPA) <span style={{ color: '#DC2626' }}>*</span></p>
-              <Input
-                value={ctc}
-                onChange={e => { setCtc(e.target.value); setErr(''); }}
-                placeholder={avpCtc !== null ? `AVP approved ${avpCtc} LPA` : 'e.g. 12.5'}
-                inputMode="decimal"
-                aria-label="Proposed CTC in LPA"
-                style={{ background: 'white', borderRadius: '8px' }}
-              />
-              {avpCtc !== null && <p style={small}>AVP approved: {avpCtc} LPA</p>}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px' }}>
+              <div>
+                <p style={label}>Proposed CTC (LPA) <span style={{ color: '#DC2626' }}>*</span></p>
+                <Input
+                  value={ctc}
+                  onChange={e => { setCtc(e.target.value); setErr(''); }}
+                  placeholder={avpCtc !== null ? `AVP approved ${avpCtc} LPA` : 'e.g. 12.5'}
+                  inputMode="decimal"
+                  aria-label="Proposed CTC in LPA"
+                  style={{ background: 'white', borderRadius: '8px' }}
+                />
+                {avpCtc !== null && <p style={small}>AVP approved: {avpCtc} LPA</p>}
+              </div>
+              {([['fixed', 'Fixed (LPA)', 'e.g. 10'], ['variable', 'Variable (LPA)', 'e.g. 2'], ['otherBenefits', 'Other Benefits', 'Optional']] as const).map(([k, title, ph]) => (
+                <div key={k}>
+                  <p style={label}>{title}</p>
+                  <Input value={split[k]} onChange={e => { setSplit(s => ({ ...s, [k]: e.target.value })); setErr(''); }}
+                    placeholder={ph} aria-label={title} style={{ background: 'white', borderRadius: '8px' }} />
+                </div>
+              ))}
             </div>
             {aboveAvp && (
               <p style={{ fontSize: '12px', color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '8px', padding: '8px 10px', margin: 0 }}>
